@@ -1,0 +1,16 @@
+:root {
+  --background: #f6f8f5;
+  --surface: #ffffff;
+  --soft-surface: #f3f5f0;
+  --text: #293f33;
+  --muted: #66736b;
+  --primary: #197a60;
+  --primary-hover: #12664e;
+  --primary-light: #eaf4ed;
+  --on-primary: #ffffff;
+  --border: #e6ebe3;
+  --border-strong: #d3dccf;
+  --error: #b54f43;
+  --error-light: #fcf1ed;
+  --font: 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+}

@@ -1,0 +1,310 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import JSZip from 'jszip'
+import sharp from 'sharp'
+import { normalizeWechatMaterial } from '../server/images.mjs'
+import { WECHAT_MATERIALS } from '../server/specs.mjs'
+import { dogSvg } from '../shared/sticker-illustration.mjs'
+import { connectMockImage, fixture, json, listen, readBody } from './helpers.mjs'
+import { characterPlan } from './sticker-fixtures.mjs'
+
+test('横幅保留延伸到边缘的积雪，同时识别大面积纯白底', async () => {
+  const banner = WECHAT_MATERIALS.find(({ id }) => id === 'banner')
+  const rectangle = (width, height, x, y, fill) =>
+    `<rect width="${width}" height="${height}" x="${x}" y="${y}" fill="${fill}"/>`
+  const scene = (background, foreground) =>
+    Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="750" height="400">${background}${foreground}</svg>`,
+    )
+  const subject = rectangle(100, 100, 325, 140, '#efaa64')
+  const snow = scene(
+    rectangle(750, 400, 0, 0, '#91b8ed') + rectangle(750, 135, 0, 265, 'white'),
+    subject,
+  )
+  const rendered = await normalizeWechatMaterial(snow, banner, '#8cde74')
+  const sample = await sharp(rendered)
+    .extract({ left: 100, top: 380, width: 1, height: 1 })
+    .raw()
+    .toBuffer()
+  assert.deepEqual([...sample], [255, 255, 255])
+  const blank = scene(rectangle(750, 400, 0, 0, 'white'), subject)
+  await assert.rejects(normalizeWechatMaterial(blank, banner, '#8cde74'), /大面积白底/)
+})
+
+test('微信模式将宫格与三项物料排在同一任务中，失败后可只重试物料', async (t) => {
+  const { request, waitJob, base } = await fixture(t)
+  const project = await request('/projects', 'POST', { name: '西瓜喵寒假', count: 8 }, 201)
+  const route = '/projects/' + project.id
+  await request(route + '/plan', 'PUT', { ...characterPlan(), name: '西瓜喵寒假' })
+  await connectMockImage(t, request)
+  const portrait = await request(route + '/jobs', 'POST', { kind: 'portrait' }, 202)
+  await waitJob(project.id, portrait.job.id)
+  await request(route + '/lock', 'POST', { locked: true })
+
+  const panels = await Promise.all(
+    [0, 4, 5, 6, 7, 8, 10, 13].map(async (pose, index) => ({
+      input: await sharp(Buffer.from(dogSvg(pose)))
+        .png()
+        .toBuffer(),
+      left: (index % 4) * 240,
+      top: Math.floor(index / 4) * 240,
+    })),
+  )
+  const grid = await sharp({
+    create: { width: 960, height: 480, channels: 4, background: 'white' },
+  })
+    .composite(panels)
+    .png()
+    .toBuffer()
+  // A high-entropy source makes the PNG normalization exercise the byte limit.
+  const pixels = Buffer.alloc(750 * 400 * 3)
+  let seed = 32
+  for (let index = 0; index < pixels.length; index++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    pixels[index] = seed >>> 24
+  }
+  const banner = await sharp(pixels, { raw: { width: 750, height: 400, channels: 3 } })
+    .png()
+    .toBuffer()
+  assert.ok(banner.length > 500 * 1024)
+  const cover = await sharp(Buffer.from(dogSvg(2)))
+    .flatten({ background: 'white' })
+    .png()
+    .toBuffer()
+  const icon = await sharp(
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><circle cx="100" cy="100" r="78" fill="#ec8c4e"/><circle cx="78" cy="100" r="7" fill="#544337"/><circle cx="122" cy="100" r="7" fill="#544337"/></svg>',
+    ),
+  )
+    .png()
+    .toBuffer()
+  const calls = []
+  let coverFailed = false
+  const gateway = await listen(t, async (incoming, response) => {
+    const body = await readBody(incoming)
+    const kind = body.includes('album detail banner')
+      ? 'banner'
+      : body.includes('appreciation guide illustration')
+        ? 'thanks-guide'
+        : body.includes('appreciation thank-you illustration')
+          ? 'thanks'
+          : body.includes('centered front-facing half-body portrait')
+            ? 'cover'
+            : body.includes('front-facing character head')
+              ? 'icon'
+              : 'grid'
+    calls.push({ kind, path: incoming.url, body })
+    if (kind === 'cover' && !coverFailed) {
+      coverFailed = true
+      return json(response, { error: { message: '模拟封面生成失败' } }, 503)
+    }
+    const png = { grid, banner, cover, icon, 'thanks-guide': banner, thanks: banner }[kind]
+    json(response, { data: [{ b64_json: png.toString('base64') }] })
+  })
+  await request('/settings', 'PUT', {
+    image: {
+      baseUrl: gateway,
+      batchMode: 'grid',
+      supportsEdits: true,
+      transparentBackground: true,
+    },
+  })
+  const parameters = { kind: 'stickers' }
+  const estimate = (body) => request(route + '/estimate', 'POST', body)
+  assert.equal((await estimate(parameters)).outputs, 8)
+  await request(route + '/wechat-mode', 'PUT', { enabled: true })
+  const planned = await estimate(parameters)
+  assert.equal(planned.outputs, 11)
+  assert.equal(planned.calls, 4)
+  assert.equal(planned.materialCalls, 3)
+  assert.deepEqual(
+    planned.targets.filter(({ kind }) => kind === 'materials').map(({ id }) => id),
+    ['banner', 'cover', 'icon'],
+  )
+  assert.equal((await estimate({ ...parameters, ids: ['01'] })).outputs, 1)
+  assert.equal((await estimate({ ...parameters, wechatMaterialIds: [] })).outputs, 8)
+  const run = await request(route + '/jobs', 'POST', parameters, 202)
+  const partial = await waitJob(project.id, run.job.id)
+  assert.equal(partial.job.status, 'partial', JSON.stringify(partial.job.items))
+  assert.equal(partial.job.succeeded, 10)
+  assert.deepEqual(
+    partial.job.items.filter(({ status }) => status === 'failed').map(({ id }) => id),
+    ['cover'],
+  )
+  assert.deepEqual(Object.keys(partial.project.materials), ['banner', 'icon'])
+  assert.deepEqual(
+    calls.map(({ kind }) => kind),
+    ['grid', 'banner', 'cover', 'icon'],
+  )
+  assert.ok(calls.every(({ path }) => path === '/images/edits'))
+  assert.match(calls[1].body, /西瓜喵寒假/)
+  assert.match(calls[1].body, /Do not render any text/)
+  assert.doesNotMatch(calls[1].body, /name="background"/)
+  assert.match(calls[2].body, /half-body portrait/)
+  assert.match(calls[3].body, /front-facing character head/)
+  for (const { body } of calls.slice(2, 4)) {
+    assert.match(body, /Album theme to show visually: 西瓜喵寒假/u)
+    assert.match(body, /Album sticker labels for theme and expression/u)
+    assert.match(body, /the palette and drawing texture/u)
+    assert.match(body, /filename="reference-2.png"/u)
+    assert.match(body, /one feature worn by the character/u)
+  }
+
+  const retryEstimate = await estimate(parameters)
+  assert.deepEqual(
+    retryEstimate.targets.map(({ id }) => id),
+    ['cover'],
+  )
+  const retry = await request(
+    route + '/jobs',
+    'POST',
+    { kind: 'materials', materialMode: 'wechat', ids: ['cover'] },
+    202,
+  )
+  const completed = await waitJob(project.id, retry.job.id)
+  assert.equal(completed.job.status, 'completed', JSON.stringify(completed.job.items))
+  assert.equal(completed.project.materials.banner.id, partial.project.materials.banner.id)
+  assert.equal(completed.project.materials.icon.id, partial.project.materials.icon.id)
+  assert.equal(completed.project.stickers['01'].png.id, partial.project.stickers['01'].png.id)
+  assert.deepEqual(
+    calls.map(({ kind }) => kind),
+    ['grid', 'banner', 'cover', 'icon', 'cover'],
+  )
+  assert.equal((await estimate(parameters)).outputs, 0)
+
+  const checking = await request(route + '/export-check?profile=wechat-static')
+  assert.equal(checking.ready, true, JSON.stringify(checking.issues))
+  const response = await fetch(base + '/api' + route + '/export?profile=wechat-static')
+  assert.equal(response.status, 200)
+  const zip = await JSZip.loadAsync(await response.arrayBuffer())
+  for (const { id, filename, width, height, wechat } of WECHAT_MATERIALS) {
+    const asset = completed.project.materials[id]
+    assert.equal(asset.wechat, true)
+    assert.equal(asset.inspection.transparent, wechat.transparent)
+    assert.ok(asset.inspection.bytes <= wechat.limit * 1024)
+    const data = await zip.file(filename).async('nodebuffer')
+    const metadata = await sharp(data).metadata()
+    assert.deepEqual([metadata.format, metadata.width, metadata.height], ['png', width, height])
+  }
+  assert.equal(zip.file('thanks.png'), null)
+  assert.equal(zip.file('thanks-guide.png'), null)
+
+  const duplicate = await request(route + '/copy', 'POST', { name: '第二套西瓜喵' }, 201)
+  assert.equal(duplicate.wechatMode, true)
+  const duplicateJob = await request(
+    '/projects/' + duplicate.id + '/jobs',
+    'POST',
+    { kind: 'materials', materialMode: 'wechat', ids: ['cover'] },
+    202,
+  )
+  const duplicateResult = await waitJob(duplicate.id, duplicateJob.job.id)
+  assert.equal(duplicateResult.job.status, 'failed')
+  assert.match(duplicateResult.job.items[0].error, /与「西瓜喵寒假」高度重复/)
+
+  const options = { kind: 'materials', materialMode: 'wechat' }
+  assert.deepEqual(completed.project.wechatAppreciationIds, [])
+  await request(route + '/wechat-mode', 'PUT', {
+    enabled: true,
+    appreciationIds: ['thanks-guide', 'thanks'],
+  })
+  const estimateThanks = await estimate(options)
+  assert.equal(estimateThanks.calls, 2)
+  assert.deepEqual(
+    estimateThanks.targets.map(({ id }) => id),
+    ['thanks-guide', 'thanks'],
+  )
+  const beforeThanks = await request(route + '/export-check?profile=wechat-static')
+  assert.equal(beforeThanks.ready, true)
+  assert.ok(beforeThanks.issues.some(({ path, blocking }) => path === 'thanks.png' && !blocking))
+  const thanks = await request(route + '/jobs', 'POST', options, 202)
+  const finished = await waitJob(project.id, thanks.job.id)
+  assert.equal(finished.job.status, 'completed', JSON.stringify(finished.job.items))
+  assert.equal(finished.project.materials.banner.id, completed.project.materials.banner.id)
+  assert.equal(finished.project.materials.cover.id, completed.project.materials.cover.id)
+  const recent = calls.slice(-2)
+  assert.deepEqual(
+    recent.map(({ kind }) => kind),
+    ['thanks-guide', 'thanks'],
+  )
+  for (const { body, path } of recent) {
+    assert.equal(path, '/images/edits')
+    assert.match(body, /Album sticker actions and visual cues/u)
+    assert.doesNotMatch(body, /name="background"/u)
+    assert.match(body, /filename="reference-2.png"/u)
+  }
+  const exportThanks = await fetch(base + '/api' + route + '/export?profile=wechat-static')
+  assert.equal(exportThanks.status, 200)
+  const withThanks = await JSZip.loadAsync(await exportThanks.arrayBuffer())
+  for (const [id, height] of [
+    ['thanks-guide', 560],
+    ['thanks', 750],
+  ]) {
+    const saved = finished.project.materials[id]
+    assert.equal(saved.wechat, true)
+    assert.equal(saved.inspection.transparent, false)
+    const file = await withThanks.file(id + '.png').async('nodebuffer')
+    const { format, width, height: actualHeight } = await sharp(file).metadata()
+    assert.deepEqual([format, width, actualHeight], ['png', 750, height])
+  }
+  const deselected = await request(route + '/wechat-mode', 'PUT', {
+    enabled: true,
+    appreciationIds: ['thanks'],
+  })
+  assert.equal(
+    deselected.materials['thanks-guide'].id,
+    finished.project.materials['thanks-guide'].id,
+  )
+  const checkDeselected = await request(route + '/export-check?profile=wechat-static')
+  assert.ok(checkDeselected.files.some(({ path }) => path === 'thanks.png'))
+  assert.ok(!checkDeselected.files.some(({ path }) => path === 'thanks-guide.png'))
+})
+
+test('新建的纯文字微信专辑随整套表情生成必备物料，无须定妆或模型', async (t) => {
+  const { request, waitJob } = await fixture(t)
+  const project = await request('/projects', 'POST', { count: 8, wechatMode: true }, 201)
+  const route = '/projects/' + project.id
+  await request(route + '/plan', 'PUT', { ...project.plan, textMode: 'text-only' })
+  const { job } = await request(route + '/jobs', 'POST', { kind: 'stickers' }, 202)
+  const done = await waitJob(project.id, job.id)
+  assert.equal(done.job.status, 'completed', JSON.stringify(done.job.items))
+  assert.equal(done.job.estimatedCalls, 0)
+  assert.equal(done.job.succeeded, 11)
+  assert.equal(done.project.characterLocked, false)
+  assert.deepEqual(Object.keys(done.project.materials), ['banner', 'cover', 'icon'])
+  assert.equal(done.project.materials.icon.inspection.transparent, true)
+  assert.equal(done.project.materials.banner.inspection.transparent, false)
+
+  const selected = await request(
+    '/projects',
+    'POST',
+    {
+      count: 8,
+      wechatMode: true,
+      wechatAppreciationIds: ['thanks-guide'],
+    },
+    201,
+  )
+  const selectedRoute = '/projects/' + selected.id
+  await request(selectedRoute + '/plan', 'PUT', { ...selected.plan, textMode: 'text-only' })
+  const { job: withGuide } = await request(
+    selectedRoute + '/jobs',
+    'POST',
+    { kind: 'stickers' },
+    202,
+  )
+  const result = await waitJob(selected.id, withGuide.id)
+  assert.equal(result.job.status, 'completed', JSON.stringify(result.job.items))
+  assert.equal(result.job.succeeded, 12)
+  assert.deepEqual(Object.keys(result.project.materials), [
+    'banner',
+    'cover',
+    'icon',
+    'thanks-guide',
+  ])
+  const guide = result.project.materials['thanks-guide']
+  assert.deepEqual(
+    [guide.inspection.width, guide.inspection.height, guide.inspection.transparent],
+    [750, 560, false],
+  )
+  assert.ok(guide.sourcePngId)
+})

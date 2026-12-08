@@ -1,0 +1,189 @@
+name: Meme Forge 发行版
+run-name: Meme Forge 构建 ${{ github.ref_name }}
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: meme-forge-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: 读取发版版本
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+      tag: ${{ steps.metadata.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 校验版本、锁文件与更新日志
+        id: metadata
+        run: node deploy/release-metadata.mjs
+
+  verify:
+    name: 验证源码
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  windows:
+    name: 构建并试装 Windows x64
+    needs: [version, verify]
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/download-artifact@v8
+        with:
+          name: meme-forge-web
+          path: dist
+      - name: 打包安装程序并试运行
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          $payload = Join-Path $env:RUNNER_TEMP 'meme-forge-payload'
+          $runtime = Join-Path $payload 'runtime'
+          New-Item -ItemType Directory -Path $runtime -Force | Out-Null
+          npm ci --omit=dev
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath @('dist', 'server', 'shared', 'node_modules', 'package.json', 'package-lock.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md') -Destination $payload -Recurse
+
+          $node = (Get-Command node.exe).Source
+          Copy-Item -LiteralPath $node -Destination $runtime
+          $nodeVersion = & $node -p 'process.version'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Content -LiteralPath (Join-Path $runtime 'node-version.txt') -Value $nodeVersion -Encoding ascii
+          $license = Join-Path (Split-Path -Parent $node) 'LICENSE'
+          $runtimeLicense = Join-Path $runtime 'LICENSE'
+          if (Test-Path -LiteralPath $license) {
+            Copy-Item -LiteralPath $license -Destination $runtimeLicense
+          } else {
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/nodejs/node/$nodeVersion/LICENSE" -OutFile $runtimeLicense
+          }
+
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $source = (Resolve-Path -LiteralPath 'deploy/windows/Launcher.cs').Path
+          $launchExe = Join-Path $payload 'MemeForge.exe'
+          & $csc /nologo /target:winexe /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$launchExe" $source
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (!(Test-Path -LiteralPath $iscc)) {
+            choco install innosetup --version 6.5.4 -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $output = Join-Path $env:RUNNER_TEMP 'meme-forge-release'
+          New-Item -ItemType Directory -Path $output -Force | Out-Null
+          $script = (Resolve-Path -LiteralPath 'deploy/windows/MemeForge.iss').Path
+          & $iscc "/DAppVersion=$env:APP_VERSION" "/DPayloadDir=$payload" "/DReleaseDir=$output" $script
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 验证 Windows 启动器、端口冲突与覆盖安装
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP "meme-forge-release/MemeForge-${env:EXPECTED_VERSION}-windows-x64-setup.exe"
+          $target = Join-Path $env:RUNNER_TEMP 'Meme Forge install check'
+          $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="' + $target + '"'))
+          $installation = Start-Process -FilePath $setup -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+          if ($installation.ExitCode -ne 0) { exit $installation.ExitCode }
+          node deploy/check-deployment.mjs --installed $target $setup
+      - uses: actions/upload-artifact@v7
+        with:
+          name: meme-forge-windows-x64
+          path: ${{ runner.temp }}/meme-forge-release/MemeForge-${{ needs.version.outputs.version }}-windows-x64-setup.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  linux:
+    name: 构建并验证 Linux amd64 镜像
+    needs: [version, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: 构建镜像并验证重建容器
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
+          MEME_FORGE_IMAGE: meme-forge:release-build
+          MEME_FORGE_PORT: '28787'
+        run: |
+          docker build --platform linux/amd64 --build-arg "MEME_FORGE_VERSION=$APP_VERSION" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$APP_VERSION" \
+            --label "org.opencontainers.image.licenses=GPL-3.0-only" \
+            --tag "$MEME_FORGE_IMAGE" .
+          export COMPOSE_PROJECT_NAME=meme-forge-release-check
+          trap 'docker compose logs; docker compose down -v' EXIT
+          docker compose up -d --wait --wait-timeout 90
+          docker compose exec -T meme-forge sh -ec 'test -s LICENSE && test -s THIRD_PARTY_NOTICES.md && test -s node-version.txt && test -s debian-packages.txt'
+          before=$(EXPECTED_VERSION="$APP_VERSION" node deploy/check-deployment.mjs "http://127.0.0.1:$MEME_FORGE_PORT")
+          auth_env="$RUNNER_TEMP/meme-forge-smoke.env"
+          auth_user=deploy-smoke
+          auth_password='smoke:$literal#password'
+          printf "MEME_FORGE_AUTH_USERNAME=%s\nMEME_FORGE_AUTH_PASSWORD='%s'\n" "$auth_user" "$auth_password" > "$auth_env"
+          docker compose --env-file "$auth_env" up -d --force-recreate --wait --wait-timeout 90
+          after=$(EXPECTED_VERSION="$APP_VERSION" EXPECTED_PROJECT_ID="$before" \
+            MEME_FORGE_AUTH_USERNAME="$auth_user" MEME_FORGE_AUTH_PASSWORD="$auth_password" \
+            node deploy/check-deployment.mjs "http://127.0.0.1:$MEME_FORGE_PORT")
+          test "$before" = "$after"
+          docker save "$MEME_FORGE_IMAGE" | gzip -1 > "$RUNNER_TEMP/meme-forge-linux-amd64.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: meme-forge-linux-amd64
+          path: ${{ runner.temp }}/meme-forge-linux-amd64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  publish:
+    name: 发布镜像与 GitHub Release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, windows, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: meme-forge-windows-x64
+          path: release
+      - uses: actions/download-artifact@v8
+        with:
+          name: meme-forge-linux-amd64
+          path: image
+      - name: 核对镜像摘要和 Release 草稿附件后发布
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
+          TAG: ${{ needs.version.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash deploy/publish-release.sh

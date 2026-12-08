@@ -1,0 +1,49 @@
+import { generateQuickGif } from '../quick-gif.mjs'
+import { quickGifSchema } from '../schemas.mjs'
+
+export function registerQuickgif(app, context) {
+  const {
+    store,
+    runner,
+    quickGif,
+    webdav,
+    env,
+    authentication,
+    chatting,
+    editing,
+    ensureIdle,
+    editProject,
+    prepareArtworkPreview,
+    abortOnClose,
+    sendGifReview,
+  } = context
+  app.post('/api/quick-gif', async (request, response) => {
+    const { buffer, animation } = await generateQuickGif({
+      options: quickGifSchema.parse(request.body),
+      settings: structuredClone(store.settings),
+      signal: abortOnClose(response),
+    })
+    if (request.accepts(['gif', 'json']) === 'json')
+      return response.json({
+        preview: 'data:image/gif;base64,' + buffer.toString('base64'),
+        animation,
+      })
+    response.type('image/gif').send(buffer)
+  })
+  app.get('/api/quick-gif/jobs/latest', (_request, response) => response.json(quickGif.describe()))
+  app.post('/api/quick-gif/jobs', async (request, response) => {
+    response.status(202).json(await quickGif.start(quickGifSchema.parse(request.body)))
+  })
+  app.post('/api/quick-gif/jobs/:id/retry', async (request, response) => {
+    response.status(202).json(await quickGif.retry(request.params.id))
+  })
+  app.post('/api/quick-gif/jobs/:id/cancel', (request, response) => {
+    response.json(quickGif.cancel(request.params.id))
+  })
+  app.get('/api/quick-gif/jobs/:id/result', async (request, response) => {
+    response.type('image/gif').send(await quickGif.result(request.params.id))
+  })
+  app.get('/api/quick-gif/jobs/:id/result/frames', async (request, response) => {
+    await sendGifReview(request, response, await quickGif.result(request.params.id))
+  })
+}

@@ -1,0 +1,1877 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  ArrowRight,
+  Cable,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  CircleHelp,
+  Clapperboard,
+  Cloud,
+  Download,
+  FlaskConical,
+  FolderHeart,
+  Grid2X2,
+  History,
+  ImagePlus,
+  Layers,
+  LayoutGrid,
+  LoaderCircle,
+  LockKeyhole,
+  Menu,
+  MessageCircle,
+  MoreHorizontal,
+  Plus,
+  RotateCcw,
+  Settings2,
+  Sparkles,
+  Square,
+  WandSparkles,
+  WifiOff,
+  X,
+} from 'lucide-react'
+import { api, ApiError, downloadFile, post, put, readImageFile, stickerArtworkUrl } from './api'
+import { useServiceConnection } from './useServiceConnection'
+import type { CaptionSettings } from '../shared/sticker-download.mjs'
+import { jobName, JOB_STATES, retryJobParameters, STEPS, type Step } from './constants'
+import type {
+  Asset,
+  GifEdit,
+  Job,
+  JobParameters,
+  MaterialSpec,
+  Plan,
+  Project,
+  ProjectProgress,
+  ProjectSummary,
+  Settings,
+  StickerRepair,
+  SyncState,
+  WechatProfile,
+} from './types'
+import Artwork from './components/Artwork'
+import Modal from './components/Modal'
+import ChatPanel from './components/ChatPanel'
+import StickerCard from './components/StickerCard'
+import SettingsModal from './components/SettingsModal'
+import GenerationModal from './components/GenerationModal'
+import ExportModal from './components/ExportModal'
+import PlanEditor from './components/PlanEditor'
+import StickerDetail from './components/StickerDetail'
+import QuickGifModal from './components/QuickGifModal'
+import WechatPreflight from './components/WechatPreflight'
+import ProjectImportModal from './components/ProjectImportModal'
+import WebdavModal from './components/WebdavModal'
+import {
+  ActivityView,
+  LibraryView,
+  MaterialsPanel,
+  PortraitPanel,
+  WechatAppreciationOptions,
+  WechatModeSwitch,
+} from './components/ProjectViews'
+
+type View = 'studio' | 'library' | 'activity'
+type Filter = 'all' | 'png' | 'gif'
+
+export default function App() {
+  const [settings, setSettings] = useState<Settings | null>(null)
+  const [projects, setProjects] = useState<ProjectSummary[]>([])
+  const [trash, setTrash] = useState<ProjectSummary[]>([])
+  const [project, setProject] = useState<Project | null>(null)
+  const [specs, setSpecs] = useState<MaterialSpec[]>([])
+  const [view, setView] = useState<View>('studio')
+  const [step, setStep] = useState<Step>('stickers')
+  const [filter, setFilter] = useState<Filter>('all')
+  const [background, setBackground] = useState('warm')
+  const [multiSelect, setMultiSelect] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [playGifs, setPlayGifs] = useState(
+    () => !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  )
+  const [action, setAction] = useState('')
+  const [bootError, setBootError] = useState('')
+  const [booting, setBooting] = useState(true)
+  const [bootstrapAttempt, setBootstrapAttempt] = useState(0)
+  const { state: service, version, check: checkService } = useServiceConnection()
+  const initialized = useRef(false)
+  const [toast, setToast] = useState<{ message: string; error: boolean } | null>(null)
+  const [showSettings, setShowSettings] = useState(false)
+  const [showCreate, setShowCreate] = useState(false)
+  const [showProjectImport, setShowProjectImport] = useState(false)
+  const [webdavDialog, setWebdavDialog] = useState<{ id?: string } | null>(null)
+  const [showExport, setShowExport] = useState<'project' | 'selected' | null>(null)
+  const [wechatField, setWechatField] = useState<string>()
+  const [materialFocus, setMaterialFocus] = useState<string>()
+  const [wechatTargets, setWechatTargets] = useState<Partial<Record<string, WechatProfile>>>({})
+  const [showQuickGif, setShowQuickGif] = useState(false)
+  const [showHelp, setShowHelp] = useState(false)
+  const [mobileNav, setMobileNav] = useState(false)
+  const [generation, setGeneration] = useState<JobParameters | null>(null)
+  const [detail, setDetail] = useState<string | null>(null)
+  const [newName, setNewName] = useState('')
+  const [newCount, setNewCount] = useState<8 | 16 | 24>(16)
+  const [newTextOnly, setNewTextOnly] = useState(false)
+  const [newWechatMode, setNewWechatMode] = useState(false)
+  const [newAppreciationIds, setNewAppreciationIds] = useState<string[]>([])
+  const [projectDialog, setProjectDialog] = useState<{
+    kind: 'copy' | 'purge'
+    item: ProjectSummary
+  } | null>(null)
+  const [copyName, setCopyName] = useState('')
+  const [projectError, setProjectError] = useState('')
+  const selectedRef = useRef('')
+  const revisionRef = useRef(-1)
+  const gifPreviewJob = useRef('')
+  const overlayOpen = Boolean(
+    generation ||
+      detail ||
+      showSettings ||
+      showCreate ||
+      showProjectImport ||
+      webdavDialog ||
+      showExport ||
+      showQuickGif ||
+      showHelp ||
+      projectDialog,
+  )
+  const activeJob = project?.jobs.find((job) => ['running', 'queued'].includes(job.status))
+  const busy = service === 'offline' || Boolean(action || activeJob || project?.chatting)
+  const notify = useCallback((message: string, error = false) => setToast({ message, error }), [])
+  const refreshList = useCallback(async () => {
+    const [current, removed] = await Promise.all([
+      api<ProjectSummary[]>('/projects'),
+      api<ProjectSummary[]>('/projects/trash'),
+    ])
+    setProjects(current)
+    setTrash(removed)
+  }, [])
+
+  async function refreshAfterSync(downloads: { id: string; state: SyncState }[]) {
+    const selected = selectedRef.current
+    const updated = downloads.find(({ id }) => id === selected)
+    if (updated?.state === 'active') {
+      const loaded = await api<Project>('/projects/' + selected)
+      if (selectedRef.current === selected) setProject(loaded)
+    } else if (updated) {
+      selectedRef.current = ''
+      localStorage.removeItem('emoji-studio-project')
+      setProject(null)
+      setView('library')
+      setDetail(null)
+      setSelectedIds([])
+      setMultiSelect(false)
+    }
+    await refreshList()
+  }
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(null), toast.error ? 8000 : 4500)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  useEffect(() => {
+    if (service !== 'online') return
+    const controller = new AbortController()
+    const options = { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]) }
+    const selected = selectedRef.current
+    const initial = !initialized.current
+    let retry: number | undefined
+    void Promise.all([
+      api<Settings>('/settings', options),
+      api<ProjectSummary[]>('/projects', options),
+      api<MaterialSpec[]>('/material-specs', options),
+      api<ProjectSummary[]>('/projects/trash', options),
+    ])
+      .then(async ([configuration, list, materialSpecs, removed]) => {
+        const savedId = selected || localStorage.getItem('emoji-studio-project')
+        const id = list.find((item) => item.id === savedId)?.id || list[0]?.id
+        const loaded = id ? await api<Project>(`/projects/${id}`, options) : null
+        if (controller.signal.aborted) return
+        setSettings(configuration)
+        setProjects(list)
+        setSpecs(materialSpecs)
+        setTrash(removed)
+        if (selectedRef.current === selected) {
+          selectedRef.current = id || ''
+          if (!initial && id !== selected) {
+            setDetail(null)
+            setGeneration(null)
+            setShowExport(null)
+            setSelectedIds([])
+            setMultiSelect(false)
+            setWechatField(undefined)
+            setMaterialFocus(undefined)
+            gifPreviewJob.current = ''
+          }
+          setProject((current) =>
+            current?.id === loaded?.id && current && loaded && current.revision > loaded.revision
+              ? current
+              : loaded,
+          )
+          if (loaded && (initial || id !== selected))
+            setStep(
+              loaded.planDraft
+                ? 'idea'
+                : Object.keys(loaded.stickers).length
+                  ? 'stickers'
+                  : loaded.plan.character
+                    ? 'portrait'
+                    : 'idea',
+            )
+          else if (!loaded) setView('library')
+        }
+        initialized.current = true
+        setBootError('')
+        setBooting(false)
+      })
+      .catch((failure) => {
+        if (controller.signal.aborted) return
+        setBootError((failure as Error).message)
+        checkService()
+        retry = window.setTimeout(() => setBootstrapAttempt((attempt) => attempt + 1), 4000)
+      })
+    return () => {
+      controller.abort()
+      window.clearTimeout(retry)
+    }
+  }, [service, bootstrapAttempt, checkService])
+
+  useEffect(() => {
+    revisionRef.current = project?.revision ?? -1
+  }, [project?.revision])
+
+  useEffect(() => {
+    if (service !== 'online' || !project || (!activeJob && !project.chatting)) return
+    const id = project.id
+    const controller = new AbortController()
+    let polling = false
+    function poll() {
+      if (polling) return
+      polling = true
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])
+      void api<ProjectProgress>(`/projects/${id}/progress`, { signal })
+        .then(async (progress) => {
+          if (controller.signal.aborted || selectedRef.current !== id) return
+          if (progress.revision === revisionRef.current) return
+          const loaded = await api<Project>(`/projects/${id}`, { signal })
+          if (controller.signal.aborted || selectedRef.current !== id) return
+          setProject((current) =>
+            current && current.revision > loaded.revision ? current : loaded,
+          )
+          if (
+            !loaded.jobs.some((job) => ['running', 'queued'].includes(job.status)) &&
+            !loaded.chatting
+          ) {
+            void refreshList().catch(() => {})
+            const finished = loaded.jobs.find((job) => job.id === activeJob?.id)
+            if (finished?.id === gifPreviewJob.current) {
+              gifPreviewJob.current = ''
+              if (
+                finished.status === 'completed' &&
+                view === 'studio' &&
+                step === 'gif' &&
+                !overlayOpen
+              )
+                setDetail(finished.items[0].id)
+            }
+            if (finished)
+              notify(
+                finished.status === 'completed'
+                  ? `${jobName(finished)}完成，${finished.succeeded} 项素材已保存。`
+                  : finished.error || `${JOB_STATES[finished.status]}，已完成素材已保存。`,
+                ['failed', 'partial'].includes(finished.status),
+              )
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) checkService()
+        })
+        .finally(() => {
+          polling = false
+        })
+    }
+    const timer = window.setInterval(poll, 1100)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [
+    project?.id,
+    activeJob?.id,
+    project?.chatting,
+    refreshList,
+    notify,
+    view,
+    step,
+    overlayOpen,
+    service,
+    checkService,
+  ])
+
+  const acceptProject = useCallback((loaded: Project) => {
+    if (selectedRef.current === loaded.id)
+      setProject((current) =>
+        current?.id === loaded.id && current.revision > loaded.revision ? current : loaded,
+      )
+  }, [])
+
+  async function selectProject(id: string) {
+    selectedRef.current = id
+    setAction('select')
+    setMobileNav(false)
+    setSelectedIds([])
+    setMultiSelect(false)
+    setWechatField(undefined)
+    try {
+      const loaded = await api<Project>(`/projects/${id}`)
+      if (selectedRef.current !== id) return
+      setProject(loaded)
+      setView('studio')
+      setFilter('all')
+      setStep(
+        loaded.planDraft
+          ? 'idea'
+          : Object.keys(loaded.stickers).length
+            ? 'stickers'
+            : loaded.plan.character
+              ? 'portrait'
+              : 'idea',
+      )
+      localStorage.setItem('emoji-studio-project', id)
+    } catch (failure) {
+      notify((failure as Error).message, true)
+    } finally {
+      setAction('')
+    }
+  }
+
+  function openCreate(textOnly = false) {
+    setNewTextOnly(textOnly)
+    setShowCreate(true)
+  }
+
+  async function createProject() {
+    setAction('create')
+    try {
+      const created = await post<Project>('/projects', {
+        name: newName.trim() || undefined,
+        count: newCount,
+        textMode: newTextOnly ? 'text-only' : 'none',
+        wechatMode: newWechatMode,
+        wechatAppreciationIds: newWechatMode ? newAppreciationIds : [],
+      })
+      selectedRef.current = created.id
+      setProject(created)
+      setView('studio')
+      setStep('idea')
+      setSelectedIds([])
+      setMultiSelect(false)
+      localStorage.setItem('emoji-studio-project', created.id)
+      setShowCreate(false)
+      setNewName('')
+      setNewWechatMode(false)
+      setNewAppreciationIds([])
+      await refreshList()
+      notify(newTextOnly ? '纯文字表情包已创建，可以直接生成或修改文案。' : '表情包已创建。')
+    } catch (failure) {
+      notify((failure as Error).message, true)
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function manageProject(item: ProjectSummary, kind: 'trash' | 'restore' | 'copy' | 'purge') {
+    setProjectError('')
+    if (kind === 'copy') {
+      setCopyName(`${item.name.slice(0, 17)} 副本`)
+      setProjectDialog({ kind, item })
+      return
+    }
+    if (kind === 'purge') {
+      setProjectDialog({ kind, item })
+      return
+    }
+    setAction('manage')
+    try {
+      await post(`/projects/${item.id}/${kind}`)
+      if (kind === 'trash' && selectedRef.current === item.id) {
+        selectedRef.current = ''
+        localStorage.removeItem('emoji-studio-project')
+        setProject(null)
+        setView('library')
+        setDetail(null)
+      }
+      await refreshList()
+      notify(kind === 'trash' ? '作品已移入回收站，可在回收站恢复。' : '作品已恢复。')
+    } catch (failure) {
+      notify((failure as Error).message, true)
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function backupProject(item: ProjectSummary) {
+    setAction('backup')
+    notify('正在打包工程备份…')
+    try {
+      await downloadFile(`/api/projects/${item.id}/backup`, item.name + '.memeforge.zip')
+      notify('工程备份已下载。')
+    } catch (failure) {
+      notify((failure as Error).message, true)
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function importProject(file: File) {
+    setAction('import')
+    try {
+      const imported = await api<Project>('/project-backups', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body: file,
+      })
+      selectedRef.current = imported.id
+      localStorage.setItem('emoji-studio-project', imported.id)
+      setProject(imported)
+      setView('studio')
+      setStep(
+        Object.keys(imported.stickers).length
+          ? 'stickers'
+          : imported.portraits.length
+            ? 'portrait'
+            : 'idea',
+      )
+      setFilter('all')
+      setSelectedIds([])
+      setMultiSelect(false)
+      setWechatField(undefined)
+      setShowProjectImport(false)
+      void refreshList().catch(() => {})
+      notify('已导入为新作品。')
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function confirmProjectAction() {
+    if (!projectDialog) return
+    const { kind, item } = projectDialog
+    setAction('manage')
+    setProjectError('')
+    try {
+      if (kind === 'copy') {
+        const copied = await post<Project>(`/projects/${item.id}/copy`, { name: copyName.trim() })
+        selectedRef.current = copied.id
+        localStorage.setItem('emoji-studio-project', copied.id)
+        setProject(copied)
+        setView('studio')
+        setStep('idea')
+        setFilter('all')
+        setDetail(null)
+        setMultiSelect(false)
+        setSelectedIds([])
+      } else {
+        await api(`/projects/${item.id}`, { method: 'DELETE' })
+        sessionStorage.removeItem(`meme-forge-plan-draft:${item.id}`)
+      }
+      setProjectDialog(null)
+      await refreshList()
+      notify(kind === 'copy' ? '已复制为新作品。' : '作品已永久删除。')
+    } catch (failure) {
+      setProjectError((failure as Error).message)
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function savePlan(plan: Plan, revision: number, draftId?: string) {
+    if (!project) return
+    setAction('plan')
+    try {
+      const loaded = await api<Project>(`/projects/${project.id}/plan`, {
+        method: 'PUT',
+        headers: {
+          'If-Match': `"${revision}"`,
+          ...(draftId && { 'X-Meme-Forge-Plan-Draft': draftId }),
+        },
+        body: JSON.stringify(plan),
+      })
+      acceptProject(loaded)
+      void refreshList().catch(() => {})
+      notify('需求清单已保存。')
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409 && failure.data.project)
+        acceptProject(failure.data.project as Project)
+      throw failure
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function applyPlan(plan: Plan) {
+    if (!project) return
+    await savePlan(plan, project.planRevision)
+    setStep('idea')
+  }
+
+  async function sendMessage(message: string): Promise<boolean> {
+    if (!project || busy) return false
+    const id = project.id
+    setAction('chat')
+    setProject({ ...project, chatting: true })
+    try {
+      acceptProject(await post<Project>(`/projects/${id}/chat`, { message }))
+      return true
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.data.project)
+        acceptProject(failure.data.project as Project)
+      else setProject((current) => (current?.id === id ? { ...current, chatting: false } : current))
+      notify((failure as Error).message, true)
+      return false
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function uploadReferences(files: FileList) {
+    if (!project) return
+    const toUpload = Array.from(files)
+    const id = project.id
+    setAction('upload')
+    try {
+      if (toUpload.length + project.references.length > 3) throw new Error('最多上传 3 张参考图。')
+      for (const file of toUpload) {
+        const dataUrl = await readImageFile(file)
+        acceptProject(await post<Project>(`/projects/${id}/references`, { dataUrl }))
+      }
+      notify('参考图已添加。')
+    } catch (failure) {
+      notify((failure as Error).message, true)
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function removeReference(assetId: string) {
+    if (!project) return
+    setAction('reference')
+    try {
+      acceptProject(
+        await api<Project>(`/projects/${project.id}/references/${assetId}`, { method: 'DELETE' }),
+      )
+    } catch (failure) {
+      notify((failure as Error).message, true)
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function lockCharacter(portraitId: string, locked: boolean) {
+    if (!project) return
+    setAction('lock')
+    try {
+      acceptProject(await post<Project>(`/projects/${project.id}/lock`, { portraitId, locked }))
+      notify(locked ? '角色已锁定，可以开始生成整套表情。' : '角色已解锁，可以调整设定。')
+    } catch (failure) {
+      notify((failure as Error).message, true)
+    } finally {
+      setAction('')
+    }
+  }
+
+  const requestGeneration = useCallback(
+    (parameters: JobParameters) => {
+      if (busy) {
+        notify('请等当前任务完成，或先取消任务。')
+        return
+      }
+      setGeneration(parameters)
+    },
+    [busy, notify],
+  )
+  const openSticker = useCallback((id: string) => setDetail(id), [])
+  const toggleSticker = useCallback(
+    (id: string) =>
+      setSelectedIds((current) =>
+        current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
+      ),
+    [],
+  )
+  const redrawSticker = useCallback(
+    (id: string) => requestGeneration({ kind: 'stickers', ids: [id] }),
+    [requestGeneration],
+  )
+
+  async function changeWechatMode(enabled: boolean, appreciationIds?: string[]) {
+    if (!project || busy) return
+    setAction('wechat-mode')
+    try {
+      acceptProject(
+        await put<Project>(`/projects/${project.id}/wechat-mode`, { enabled, appreciationIds }),
+      )
+    } catch (failure) {
+      notify((failure as Error).message, true)
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function startJob(parameters: JobParameters) {
+    if (!project) return
+    const result = await post<{ job: Job; project: Project }>(
+      `/projects/${project.id}/jobs`,
+      parameters,
+    )
+    if (result.job.kind === 'gif' && result.job.total === 1) gifPreviewJob.current = result.job.id
+    acceptProject(result.project)
+    setSelectedIds([])
+    setMultiSelect(false)
+    setStep(parameters.kind === 'portrait' ? 'portrait' : parameters.kind)
+  }
+
+  async function saveCaptions(settings: CaptionSettings | null, stickerId?: string) {
+    if (!project) return
+    acceptProject(await put<Project>(`/projects/${project.id}/captions`, { stickerId, settings }))
+    notify('已保存字幕设置。')
+  }
+
+  async function cancelJob() {
+    if (!project || !activeJob) return
+    try {
+      acceptProject(await post<Project>(`/projects/${project.id}/jobs/${activeJob.id}/cancel`))
+      notify('正在取消任务，已完成的素材会保留。')
+    } catch (failure) {
+      notify((failure as Error).message, true)
+    }
+  }
+
+  async function resumeJob(job: Job) {
+    if (!project || busy) return
+    setAction('resume')
+    try {
+      const result = await post<{ job: Job; project: Project }>(
+        `/projects/${project.id}/jobs/${job.id}/resume`,
+      )
+      acceptProject(result.project)
+      notify(`已续跑 ${result.job.total} 个未完成项。`)
+    } catch (failure) {
+      notify((failure as Error).message, true)
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function restoreSticker(asset: Asset) {
+    if (!project || !detail) return
+    acceptProject(
+      await post<Project>(`/projects/${project.id}/stickers/${detail}/versions/${asset.id}`),
+    )
+    notify('已选择这个历史版本。')
+  }
+
+  async function editGif(asset: Asset, edit: GifEdit) {
+    if (!project || !detail) return
+    acceptProject(
+      await put<Project>(`/projects/${project.id}/stickers/${detail}/gif-frames`, {
+        assetId: asset.id,
+        ...edit,
+      }),
+    )
+    notify('已保存新的 GIF 版本。')
+  }
+
+  async function repairSticker(repair: StickerRepair) {
+    if (!project || !detail) return
+    setAction('repair')
+    try {
+      acceptProject(
+        await post<Project>(`/projects/${project.id}/stickers/${detail}/repair`, repair),
+      )
+      notify('已检查并保存表情。')
+      void refreshList().catch(() => {})
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.data.project)
+        acceptProject(failure.data.project as Project)
+      throw failure
+    } finally {
+      setAction('')
+    }
+  }
+
+  if (!initialized.current && (bootError || service === 'offline'))
+    return (
+      <div className="boot-screen">
+        <ImagePlus aria-hidden="true" size={34} />
+        <h1>工作台还没有准备好</h1>
+        <p role="status">
+          {service === 'offline' ? '本地服务连接中断，正在自动重连。' : bootError}
+        </p>
+        <button
+          className="button primary"
+          onClick={() => {
+            checkService()
+            setBootstrapAttempt((attempt) => attempt + 1)
+          }}
+        >
+          重新连接
+        </button>
+      </div>
+    )
+  if (!settings || booting)
+    return (
+      <div className="boot-screen">
+        <span className="brand-symbol">
+          <Sparkles aria-hidden="true" size={27} />
+        </span>
+        <h1>Meme Forge</h1>
+        <p>
+          <LoaderCircle aria-hidden="true" size={18} className="spin" />
+          正在准备你的创作空间…
+        </p>
+      </div>
+    )
+
+  const completed =
+    project?.plan.stickers.filter(
+      (item) => project.stickers[item.id]?.png && !project.stickers[item.id].stale,
+    ).length ?? 0
+  const gifCount =
+    project?.plan.stickers.filter(
+      (item) =>
+        project.stickers[item.id]?.gif &&
+        !project.stickers[item.id].gifStale &&
+        !project.stickers[item.id].stale,
+    ).length ?? 0
+  const wechatProfile =
+    (project && wechatTargets[project.id]) || (gifCount > 0 ? 'wechat-animated' : 'wechat-static')
+  const pendingWechat = project?.wechatMode
+    ? specs.filter(
+        ({ id, wechat }) =>
+          (wechat.required || project.wechatAppreciationIds?.includes(id)) &&
+          (!project.materials[id]?.wechat || project.materials[id].stale),
+      )
+    : []
+  const pendingWechatMaterials = pendingWechat.length
+  const onlyWechatMaterials =
+    step === 'stickers' &&
+    !selectedIds.length &&
+    completed === project?.plan.count &&
+    pendingWechatMaterials > 0
+  const stepComplete = project
+    ? [
+        Boolean(project.plan.character),
+        project.characterLocked,
+        completed === project.plan.count,
+        gifCount > 0,
+        project.wechatMode
+          ? !pendingWechat.some(({ wechat }) => wechat.required)
+          : specs.every((spec) => project.materials[spec.id] && !project.materials[spec.id].stale),
+      ]
+    : []
+  const validPngIds =
+    project?.plan.stickers
+      .filter((item) => project.stickers[item.id]?.png && !project.stickers[item.id].stale)
+      .map((item) => item.id) ?? []
+  const pendingGifIds = validPngIds.filter((id) => {
+    const sticker = project?.stickers[id]
+    return !sticker?.gif || sticker.gifStale
+  })
+  const trialJob = project?.jobs.find(({ parameters }) => parameters.trialIds)
+  const trialIds = trialJob?.parameters.trialIds ?? []
+  const trialItems = project?.plan.stickers.filter(({ id }) => trialIds.includes(id)) ?? []
+  const trialReady =
+    trialJob?.status === 'completed' &&
+    trialItems.length === trialIds.length &&
+    trialItems.every(({ id }) => validPngIds.includes(id) && !pendingGifIds.includes(id))
+  const remainingAfterTrial = pendingGifIds.filter((id) => !trialIds.includes(id))
+  const shownStickers =
+    project?.plan.stickers.filter(
+      (item) =>
+        filter !== 'gif' || (project.stickers[item.id]?.gif && !project.stickers[item.id].gifStale),
+    ) ?? []
+  const imageConfigured = settings.canDraw
+  let connectionStatus = '待连接模型'
+  if (settings.canPlan && imageConfigured) connectionStatus = '模型已配置'
+  else if (settings.canPlan) connectionStatus = 'LLM 已配置'
+  else if (imageConfigured) connectionStatus = '生图已配置'
+  const lastJob = project?.jobs[0]
+  const failedItems =
+    (!activeJob && lastJob?.items.filter((item) => item.status === 'failed')) || []
+  const changeView = (next: View) => {
+    setView(project ? next : 'library')
+    setMobileNav(false)
+    if (next === 'library') void refreshList().catch(() => {})
+  }
+  const changeStep = (next: Step) => {
+    setStep(next)
+    setFilter('all')
+    setMultiSelect(false)
+    setSelectedIds([])
+  }
+  const selectWechatProfile = (profile: WechatProfile) => {
+    if (project?.wechatMode) setWechatTargets((current) => ({ ...current, [project.id]: profile }))
+  }
+  const resolveExportIssue = (path: string) => {
+    setShowExport(null)
+    setView('studio')
+    const sticker = /^(?:main|thumb)\/([0-9]{2})(?:[.-])/.exec(path)
+    const keyword = /^wechat-keywords\/([0-9]{2})$/.exec(path)
+    if (sticker) {
+      changeStep(path.endsWith('.gif') ? 'gif' : 'stickers')
+      setDetail(sticker[1])
+    } else if (keyword || path === 'introduction.txt') {
+      setWechatField(keyword?.[1] ?? 'title')
+      changeStep('idea')
+    } else {
+      setMaterialFocus(specs.find(({ filename }) => filename === path)?.id)
+      changeStep('materials')
+    }
+  }
+
+  return (
+    <div className="app-shell">
+      <a className="skip-link" href="#main-content">
+        跳到创作区域
+      </a>
+      {mobileNav && (
+        <button
+          className="sidebar-scrim"
+          aria-label="关闭导航"
+          onClick={() => setMobileNav(false)}
+        />
+      )}
+      <aside className={`sidebar ${mobileNav ? 'mobile-open' : ''}`}>
+        <a className="brand" href="/" aria-label="Meme Forge 首页">
+          <img src="/favicon.svg" alt="" width={38} height={38} />
+          <span>
+            Meme Forge<small>表情工坊</small>
+          </span>
+        </a>
+        <button className="new-pack-button" onClick={() => openCreate()}>
+          <Plus aria-hidden="true" size={18} />
+          新建表情包
+        </button>
+        <span className="nav-caption">创作空间</span>
+        <nav aria-label="主导航">
+          <button
+            className={view === 'studio' ? 'active' : ''}
+            onClick={() => changeView('studio')}
+          >
+            <WandSparkles aria-hidden="true" size={19} />
+            创作工作台{view === 'studio' && <span className="nav-dot" />}
+          </button>
+          <button
+            className={view === 'library' ? 'active' : ''}
+            onClick={() => changeView('library')}
+          >
+            <FolderHeart aria-hidden="true" size={19} />
+            我的表情包<span className="nav-count">{projects.length}</span>
+          </button>
+          <button
+            onClick={() => {
+              setMobileNav(false)
+              setShowQuickGif(true)
+            }}
+          >
+            <Clapperboard aria-hidden="true" size={19} />
+            单张动图
+          </button>
+          <button
+            className={view === 'activity' ? 'active' : ''}
+            disabled={!project}
+            onClick={() => changeView('activity')}
+          >
+            <History aria-hidden="true" size={19} />
+            生成记录
+          </button>
+        </nav>
+        <div className="sidebar-divider" />
+        <span className="nav-caption recent-caption">
+          最近创作
+          <button
+            className="icon-button"
+            aria-label="查看所有作品"
+            onClick={() => changeView('library')}
+          >
+            <MoreHorizontal aria-hidden="true" size={16} />
+          </button>
+        </span>
+        <div className="recent-projects">
+          {projects.slice(0, 5).map((item) => (
+            <button
+              key={item.id}
+              className={item.id === project?.id ? 'selected' : ''}
+              onClick={() => void selectProject(item.id)}
+            >
+              <span className="recent-thumbnail">
+                {item.portrait ? (
+                  <img src={item.portrait} alt="" />
+                ) : (
+                  <ImagePlus aria-hidden="true" size={18} />
+                )}
+              </span>
+              <span>
+                {item.name}
+                <small>
+                  {item.completed}/{item.count} 张{item.isDemo ? ' · 演示' : ''}
+                </small>
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="sidebar-bottom">
+          <div className="connection-card">
+            <span className="connection-spark">
+              <Sparkles aria-hidden="true" size={19} />
+            </span>
+            <h3>你的模型，你的灵感</h3>
+            <p>
+              接入自己的 LLM 和生图
+              <br />
+              让创作自由一点。
+            </p>
+            <button onClick={() => setShowSettings(true)}>
+              连接我的模型
+              <ArrowRight aria-hidden="true" size={14} />
+            </button>
+          </div>
+          <button className="sidebar-settings" onClick={() => setShowSettings(true)}>
+            <Settings2 aria-hidden="true" size={18} />
+            模型连接
+          </button>
+          <button className="sidebar-settings" onClick={() => setWebdavDialog({})}>
+            <Cloud aria-hidden="true" size={18} />
+            WebDAV 同步
+          </button>
+          <button className="sidebar-settings" onClick={() => setShowHelp(true)}>
+            <CircleHelp aria-hidden="true" size={18} />
+            创作小指南
+          </button>
+          <div className="local-profile">
+            <span>我</span>
+            <div>
+              个人创作空间<small>作品保存在本机</small>
+            </div>
+            <LockKeyhole aria-hidden="true" size={14} />
+          </div>
+        </div>
+      </aside>
+      <div className="app-body">
+        <header className="topbar">
+          <div className="topbar-left">
+            <button
+              className="icon-button mobile-menu"
+              aria-label="打开导航"
+              onClick={() => setMobileNav(true)}
+            >
+              <Menu aria-hidden="true" size={21} />
+            </button>
+            <span>创作空间</span>
+            <ChevronRight aria-hidden="true" size={13} />
+            <strong>
+              {view === 'studio' ? '创作工作台' : view === 'library' ? '我的表情包' : '生成记录'}
+            </strong>
+          </div>
+          <div className="topbar-right">
+            {service === 'online' && <span className="service-state">服务在线</span>}
+            <button
+              className={`model-status ${imageConfigured || settings.canPlan ? '' : 'unconfigured'}`}
+              onClick={() => setShowSettings(true)}
+            >
+              <span className="status-dot" />
+              {connectionStatus}
+              <Settings2 aria-hidden="true" size={13} />
+            </button>
+            <span className="topbar-private">
+              <LockKeyhole aria-hidden="true" size={13} />
+              本地工作台
+            </span>
+          </div>
+        </header>
+        {(service === 'offline' || bootError) && (
+          <div className="service-banner" role="status">
+            <WifiOff aria-hidden="true" size={18} />
+            <span>
+              {service === 'offline'
+                ? '与本地服务断开，正在自动重连。连接后会重新读取当前作品和任务。'
+                : '重新读取作品和任务暂未完成，正在重试。'}
+            </span>
+            <button
+              className="text-button"
+              onClick={() => {
+                checkService()
+                if (service === 'online') setBootstrapAttempt((attempt) => attempt + 1)
+              }}
+            >
+              立即重试
+            </button>
+          </div>
+        )}
+        <main id="main-content" className={`main-content ${view !== 'studio' ? 'full-view' : ''}`}>
+          {view === 'library' || !project ? (
+            <LibraryView
+              projects={projects}
+              trash={trash}
+              imageConfigured={imageConfigured}
+              busy={Boolean(action) || service === 'offline'}
+              onSelect={(id) => void selectProject(id)}
+              onCreate={() => openCreate()}
+              onCreateText={() => openCreate(true)}
+              onConnect={() => setShowSettings(true)}
+              onBackup={(item) => void backupProject(item)}
+              onImport={() => setShowProjectImport(true)}
+              onWebdav={(id) => setWebdavDialog({ id })}
+              onManage={(item, kind) => void manageProject(item, kind)}
+            />
+          ) : view === 'activity' ? (
+            <ActivityView
+              project={project}
+              busy={busy}
+              onRetry={requestGeneration}
+              onResume={resumeJob}
+            />
+          ) : (
+            <>
+              <div className="workspace-heading">
+                <div>
+                  <div className="workspace-eyebrow">
+                    <span>我的表情包</span>
+                    <ChevronRight aria-hidden="true" size={12} />
+                    <span>{project.isDemo ? '演示作品' : '原创作品'}</span>
+                  </div>
+                  <div className="workspace-title">
+                    <h1>{project.plan.name}</h1>
+                    <span className="pack-status">
+                      {completed === project.plan.count ? (
+                        <CheckCircle2 aria-hidden="true" size={12} />
+                      ) : project.characterLocked ? (
+                        <LockKeyhole aria-hidden="true" size={12} />
+                      ) : (
+                        <span className="tiny-dot" />
+                      )}
+                      {completed === project.plan.count
+                        ? '可导出'
+                        : project.characterLocked
+                          ? '已定妆'
+                          : '草稿'}
+                    </span>
+                  </div>
+                  <p>从一个小角色，到一整套有温度的表情。</p>
+                </div>
+                <div className="workspace-actions">
+                  <button className="button secondary" onClick={() => changeStep('idea')}>
+                    <Settings2 aria-hidden="true" size={16} />
+                    需求清单
+                  </button>
+                  <button
+                    className="button primary"
+                    disabled={!completed}
+                    onClick={() => setShowExport('project')}
+                  >
+                    <Download aria-hidden="true" size={16} />
+                    导出素材包
+                  </button>
+                </div>
+              </div>
+              <div className="studio-layout">
+                <div className="creative-canvas">
+                  <section className="inspiration-banner">
+                    <div>
+                      <span className="banner-overline">
+                        <Sparkles aria-hidden="true" size={12} />
+                        让灵感，长出表情
+                      </span>
+                      <h2>
+                        小小的角色，
+                        <br />
+                        装得下你的每一种心情。
+                      </h2>
+                      <p>静态、动图、上架素材，一起做好。</p>
+                    </div>
+                    <div className="banner-art" aria-hidden="true">
+                      <span className="banner-orbit" />
+                      <div className="floating-sticker one">
+                        <Artwork index={7} />
+                      </div>
+                      <div className="floating-sticker two">
+                        <Artwork index={6} />
+                      </div>
+                      <div className="floating-sticker three">
+                        <Artwork index={2} />
+                      </div>
+                      <span className="banner-star star-one">✦</span>
+                      <span className="banner-star star-two">✧</span>
+                    </div>
+                  </section>
+                  <nav className="workflow-steps" aria-label="表情包创作步骤">
+                    {STEPS.map((item, index) => (
+                      <button
+                        key={item.id}
+                        className={`${step === item.id ? 'active' : ''} ${stepComplete[index] ? 'complete' : ''}`}
+                        aria-current={step === item.id ? 'step' : undefined}
+                        onClick={() => changeStep(item.id)}
+                      >
+                        <span className="step-number">
+                          {stepComplete[index] && step !== item.id ? (
+                            <Check aria-hidden="true" size={13} />
+                          ) : (
+                            index + 1
+                          )}
+                        </span>
+                        <span>{item.label}</span>
+                        {index < STEPS.length - 1 && (
+                          <ChevronRight aria-hidden="true" size={13} className="step-chevron" />
+                        )}
+                      </button>
+                    ))}
+                  </nav>
+                  {activeJob && (
+                    <div className="active-job" role="status">
+                      <LoaderCircle aria-hidden="true" className="spin" size={19} />
+                      <div>
+                        <strong>
+                          {jobName(activeJob)}
+                          {JOB_STATES[activeJob.status]} · {activeJob.progress}/{activeJob.total}
+                        </strong>
+                        <small>
+                          {activeJob.items.find((item) => item.status === 'running')?.detail ||
+                            activeJob.items.find((item) => item.status === 'running')?.label ||
+                            '每完成一项就保存，关闭页面也能稍后回来查看。'}
+                        </small>
+                        <progress value={activeJob.progress} max={activeJob.total} />
+                      </div>
+                      <button
+                        className="button small secondary"
+                        disabled={activeJob.cancelling || service === 'offline'}
+                        onClick={() => void cancelJob()}
+                      >
+                        {activeJob.cancelling ? '取消中…' : '取消任务'}
+                      </button>
+                    </div>
+                  )}
+                  {lastJob && failedItems.length > 0 && (
+                    <div className="failed-job" role="status">
+                      <span>
+                        {failedItems.length} 项生成未完成。{lastJob?.error}
+                      </span>
+                      <button
+                        className="text-button"
+                        disabled={busy}
+                        onClick={() =>
+                          lastJob.interrupted
+                            ? void resumeJob(lastJob)
+                            : requestGeneration(retryJobParameters(lastJob, failedItems))
+                        }
+                      >
+                        <RotateCcw aria-hidden="true" size={14} />
+                        {lastJob.interrupted ? '续跑未完成项' : '重试失败项'}
+                      </button>
+                    </div>
+                  )}
+                  {project.wechatMode && (
+                    <WechatPreflight
+                      projectId={project.id}
+                      revision={project.revision}
+                      profile={wechatProfile}
+                      paused={busy || Boolean(showExport)}
+                      onProfileChange={selectWechatProfile}
+                      onResolve={resolveExportIssue}
+                      onExport={() => setShowExport('project')}
+                    />
+                  )}
+                  {step === 'idea' ? (
+                    <PlanEditor
+                      wechatField={wechatField}
+                      onWechatFieldFocus={() => setWechatField(undefined)}
+                      key={project.id}
+                      project={project}
+                      busy={busy}
+                      onSave={savePlan}
+                      onDraftUpdate={acceptProject}
+                      onUpload={uploadReferences}
+                      onRemoveReference={(id) => void removeReference(id)}
+                      onGenerate={() =>
+                        requestGeneration({
+                          kind: project.plan.textMode === 'text-only' ? 'stickers' : 'portrait',
+                        })
+                      }
+                    />
+                  ) : step === 'portrait' ? (
+                    <PortraitPanel
+                      project={project}
+                      busy={busy}
+                      background={background}
+                      onGenerate={() => requestGeneration({ kind: 'portrait' })}
+                      onLock={(id, locked) => void lockCharacter(id, locked)}
+                      onEdit={() => changeStep('idea')}
+                    />
+                  ) : step === 'materials' ? (
+                    <MaterialsPanel
+                      project={project}
+                      specs={specs}
+                      busy={busy}
+                      focusMaterial={materialFocus}
+                      onMaterialFocused={() => setMaterialFocus(undefined)}
+                      onGenerate={requestGeneration}
+                      onExport={() => setShowExport('project')}
+                      onWechatModeChange={(enabled, ids) => void changeWechatMode(enabled, ids)}
+                    />
+                  ) : (
+                    <section className="sticker-section">
+                      <header className="gallery-heading">
+                        <div>
+                          <h2>
+                            {step === 'gif' ? '让小可爱，动起来' : '一整套可爱，正在集合'}
+                            <span>
+                              {step === 'gif'
+                                ? `${gifCount} 个 GIF`
+                                : `${completed}/${project.plan.count}`}
+                            </span>
+                          </h2>
+                          <p>
+                            {step === 'gif'
+                              ? '选择表情，分别设计起手、动作、强调和回环。'
+                              : pendingWechatMaterials
+                                ? `整套生成将一并补齐 ${pendingWechatMaterials} 项微信物料。`
+                                : '点击任意一张，可以单独重绘、转动图或下载。'}
+                          </p>
+                        </div>
+                        <button
+                          className="button primary"
+                          disabled={
+                            busy ||
+                            (step === 'gif' &&
+                              (!(selectedIds.length || pendingGifIds.length) ||
+                                (!project.characterLocked &&
+                                  project.plan.textMode !== 'text-only'))) ||
+                            (step === 'stickers' &&
+                              !project.characterLocked &&
+                              project.plan.textMode !== 'text-only')
+                          }
+                          onClick={() => {
+                            if (onlyWechatMaterials) {
+                              requestGeneration({ kind: 'materials', materialMode: 'wechat' })
+                            } else
+                              requestGeneration({
+                                kind: step === 'gif' ? 'gif' : 'stickers',
+                                ids: selectedIds.length
+                                  ? selectedIds
+                                  : step === 'gif'
+                                    ? pendingGifIds
+                                    : completed === project.plan.count
+                                      ? project.plan.stickers.map((item) => item.id)
+                                      : undefined,
+                              })
+                          }}
+                        >
+                          {step === 'gif' ? (
+                            <Clapperboard aria-hidden="true" size={16} />
+                          ) : (
+                            <Sparkles aria-hidden="true" size={16} />
+                          )}
+                          {step === 'gif'
+                            ? selectedIds.length
+                              ? `制作 ${selectedIds.length} 张动图`
+                              : pendingGifIds.length
+                                ? `制作 ${pendingGifIds.length} 张待生成动图`
+                                : '动图已生成'
+                            : selectedIds.length
+                              ? `生成 ${selectedIds.length} 张`
+                              : onlyWechatMaterials
+                                ? '补齐微信物料'
+                                : completed === project.plan.count
+                                  ? '重绘整套'
+                                  : pendingWechatMaterials
+                                    ? '生成表情与物料'
+                                    : `生成 ${project.plan.count - completed} 张表情`}
+                        </button>
+                      </header>
+                      {step === 'gif' && validPngIds.length >= 2 && (
+                        <section className="gif-trial-panel" aria-label="动图试跑">
+                          <div className="studio-panel-heading">
+                            <div>
+                              <h3>小批量试跑</h3>
+                              <p>先做 2–3 张，在聊天气泡大小下确认动作和循环。</p>
+                            </div>
+                            <button
+                              className="button small secondary"
+                              disabled={
+                                busy ||
+                                (!project.characterLocked && project.plan.textMode !== 'text-only')
+                              }
+                              onClick={() => {
+                                const candidates =
+                                  pendingGifIds.length >= 2 ? pendingGifIds : validPngIds
+                                const ids = [
+                                  ...new Set([
+                                    candidates[0],
+                                    candidates[Math.floor(candidates.length / 2)],
+                                    candidates[candidates.length - 1],
+                                  ]),
+                                ]
+                                requestGeneration({ kind: 'gif', ids, trialIds: ids })
+                              }}
+                            >
+                              {trialJob ? '重新选择试跑' : '选择试跑表情'}
+                            </button>
+                          </div>
+                          {trialItems.length > 0 && (
+                            <div className="gif-trial-previews">
+                              {trialItems.map((item) => {
+                                const state = project.stickers[item.id]
+                                const gif =
+                                  state?.gif && !state.gifStale && !state.stale
+                                    ? state.gif
+                                    : undefined
+                                const preview = playGifs ? gif : state?.png
+                                return (
+                                  <button
+                                    className="gif-trial-preview"
+                                    key={item.id}
+                                    disabled={!gif}
+                                    aria-label={`检查 ${item.id} ${item.label} 的 GIF`}
+                                    onClick={() => setDetail(item.id)}
+                                  >
+                                    {gif && preview ? (
+                                      <img
+                                        src={stickerArtworkUrl(preview)}
+                                        width={72}
+                                        height={72}
+                                        alt=""
+                                      />
+                                    ) : (
+                                      <span className="gif-trial-empty">待生成</span>
+                                    )}
+                                    <small>
+                                      {item.id} {item.label}
+                                    </small>
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          )}
+                          {trialReady && trialJob && remainingAfterTrial.length > 0 && (
+                            <button
+                              className="button small primary"
+                              disabled={busy}
+                              onClick={() =>
+                                requestGeneration({
+                                  ...trialJob.parameters,
+                                  ids: remainingAfterTrial,
+                                  trialIds: undefined,
+                                  action: '',
+                                  autoPlan: false,
+                                })
+                              }
+                            >
+                              继续生成其余 {remainingAfterTrial.length} 张
+                              <ArrowRight aria-hidden="true" size={14} />
+                            </button>
+                          )}
+                        </section>
+                      )}
+                      {!project.characterLocked && project.plan.textMode !== 'text-only' && (
+                        <div className="unlock-notice">
+                          <LockKeyhole aria-hidden="true" size={17} />
+                          <span>先锁定角色，整套表情才能保持一致。</span>
+                          <button className="text-button" onClick={() => changeStep('portrait')}>
+                            去定妆
+                            <ArrowRight aria-hidden="true" size={13} />
+                          </button>
+                        </div>
+                      )}
+                      <div className="gallery-toolbar">
+                        <div className="gallery-filters" role="group" aria-label="表情格式筛选">
+                          <button
+                            className={filter === 'all' ? 'active' : ''}
+                            aria-pressed={filter === 'all'}
+                            onClick={() => setFilter('all')}
+                          >
+                            全部表情<span>{project.plan.count}</span>
+                          </button>
+                          <button
+                            className={filter === 'png' ? 'active' : ''}
+                            aria-pressed={filter === 'png'}
+                            onClick={() => setFilter('png')}
+                          >
+                            静态
+                          </button>
+                          <button
+                            className={filter === 'gif' ? 'active' : ''}
+                            aria-pressed={filter === 'gif'}
+                            onClick={() => setFilter('gif')}
+                          >
+                            GIF 动图<span>{gifCount}</span>
+                          </button>
+                        </div>
+                        <div className="gallery-view-controls">
+                          <span>背景</span>
+                          <div className="background-options" role="group" aria-label="预览背景">
+                            {[
+                              ['warm', '浅色背景'],
+                              ['dark', '深色背景'],
+                              ['grid', '透明棋盘格'],
+                            ].map(([value, label]) => (
+                              <button
+                                className={`background-swatch ${value} ${background === value ? 'selected' : ''}`}
+                                aria-label={label}
+                                aria-pressed={background === value}
+                                onClick={() => setBackground(value)}
+                                key={value}
+                              >
+                                {value === 'grid' && <Grid2X2 aria-hidden="true" size={13} />}
+                              </button>
+                            ))}
+                          </div>
+                          <button
+                            className={`icon-button ${multiSelect ? 'selected' : ''}`}
+                            aria-label="多选表情"
+                            aria-pressed={multiSelect}
+                            onClick={() => {
+                              setMultiSelect(!multiSelect)
+                              setSelectedIds([])
+                            }}
+                          >
+                            <LayoutGrid aria-hidden="true" size={16} />
+                          </button>
+                          <button
+                            className={`icon-button ${playGifs ? 'selected' : ''}`}
+                            aria-label={playGifs ? '暂停动图预览' : '播放动图预览'}
+                            aria-pressed={playGifs}
+                            onClick={() => setPlayGifs(!playGifs)}
+                          >
+                            <Clapperboard aria-hidden="true" size={16} />
+                          </button>
+                        </div>
+                      </div>
+                      {multiSelect && (
+                        <div className="selection-toolbar">
+                          <span>已选 {selectedIds.length} 张</span>
+                          <button
+                            className="text-button"
+                            disabled={!selectedIds.length}
+                            onClick={() => setShowExport('selected')}
+                          >
+                            <Download aria-hidden="true" size={15} /> 下载已选
+                          </button>
+                          <button
+                            className="text-button"
+                            onClick={() =>
+                              setSelectedIds(
+                                selectedIds.length === project.plan.count
+                                  ? []
+                                  : project.plan.stickers.map((item) => item.id),
+                              )
+                            }
+                          >
+                            {selectedIds.length === project.plan.count ? '取消全选' : '全选'}
+                          </button>
+                          <button
+                            className="text-button"
+                            onClick={() => {
+                              setMultiSelect(false)
+                              setSelectedIds([])
+                            }}
+                          >
+                            完成选择
+                          </button>
+                        </div>
+                      )}
+                      <div className="sticker-grid">
+                        {shownStickers.map((item, index) => {
+                          const state = project.stickers[item.id]
+                          const gif = Boolean(state?.gif && !state.gifStale)
+                          const source =
+                            gif && filter !== 'png' && playGifs ? state.gif : state?.png
+                          const jobItem = activeJob?.items.find(
+                            (candidate) => candidate.id === item.id,
+                          )
+                          const generating =
+                            jobItem && ['running', 'queued'].includes(jobItem.status)
+                              ? JOB_STATES[jobItem.status]
+                              : undefined
+                          return (
+                            <StickerCard
+                              key={item.id}
+                              id={item.id}
+                              label={item.label}
+                              index={index}
+                              previewUrl={source ? stickerArtworkUrl(source) : undefined}
+                              hasPng={Boolean(state?.png)}
+                              isGif={gif}
+                              frames={state?.gif?.frames}
+                              stale={Boolean(state?.stale)}
+                              qualityIssue={state?.qualityIssue}
+                              generating={generating}
+                              selected={selectedIds.includes(item.id)}
+                              multiSelect={multiSelect}
+                              background={background}
+                              canRedraw={
+                                project.characterLocked || project.plan.textMode === 'text-only'
+                              }
+                              busy={busy}
+                              onOpen={openSticker}
+                              onToggle={toggleSticker}
+                              onRedraw={redrawSticker}
+                            />
+                          )
+                        })}
+                      </div>
+                      {shownStickers.length === 0 && (
+                        <div className="no-gif-state">
+                          <Clapperboard aria-hidden="true" size={34} />
+                          <h3>还没有动起来的小可爱</h3>
+                          <p>从已有静态表情里，挑一张试试。</p>
+                          <button
+                            className="button secondary"
+                            onClick={() => {
+                              setFilter('all')
+                              changeStep('gif')
+                            }}
+                          >
+                            查看可以制作的表情
+                            <ArrowRight aria-hidden="true" size={15} />
+                          </button>
+                        </div>
+                      )}
+                      <div className="gallery-footnote">
+                        <span>
+                          <CheckCircle2 aria-hidden="true" size={13} />
+                          240 × 240 主表情 · 自动生成 120 × 120 缩略图
+                        </span>
+                        <span>
+                          {project.isDemo ? (
+                            <>
+                              <FlaskConical aria-hidden="true" size={13} />
+                              当前包含演示素材
+                            </>
+                          ) : (
+                            <>
+                              <LockKeyhole aria-hidden="true" size={13} />
+                              作品已保存到本地
+                            </>
+                          )}
+                        </span>
+                      </div>
+                      <div className="next-step-card">
+                        <span className="next-step-icon">
+                          {step === 'gif' ? (
+                            <Layers aria-hidden="true" size={24} />
+                          ) : (
+                            <Clapperboard aria-hidden="true" size={24} />
+                          )}
+                        </span>
+                        <div>
+                          <h3>
+                            {step === 'gif'
+                              ? '最后，为小可爱准备上架物料'
+                              : '满意了？让喜欢的几张动起来。'}
+                          </h3>
+                          <p>
+                            {step === 'gif'
+                              ? '封面、横幅、聊天图标和赞赏图，一起做好。'
+                              : '一键加上轻动效，也能用生图模型逐帧绘制。'}
+                          </p>
+                        </div>
+                        <button
+                          className="button secondary"
+                          onClick={() => changeStep(step === 'gif' ? 'materials' : 'gif')}
+                        >
+                          {step === 'gif' ? '准备上架物料' : '去做动图'}
+                          <ArrowRight aria-hidden="true" size={15} />
+                        </button>
+                      </div>
+                    </section>
+                  )}
+                </div>
+                <ChatPanel
+                  project={project}
+                  settings={settings}
+                  busy={busy}
+                  onConnect={() => setShowSettings(true)}
+                  onSend={sendMessage}
+                  onApply={applyPlan}
+                  onUpload={uploadReferences}
+                />
+              </div>
+            </>
+          )}
+        </main>
+        <footer className="app-footer">
+          <span>Meme Forge · 让每一个小灵感，都有表情</span>
+          {version && <span>个人工作台 v{version}</span>}
+        </footer>
+      </div>
+      {toast && (
+        <div
+          className={`toast ${toast.error ? 'error' : ''}`}
+          role={toast.error ? 'alert' : 'status'}
+        >
+          {toast.error ? (
+            <CircleHelp aria-hidden="true" size={17} />
+          ) : (
+            <CheckCircle2 aria-hidden="true" size={17} />
+          )}
+          <span>{toast.message}</span>
+          <button aria-label="关闭提示" onClick={() => setToast(null)}>
+            <X aria-hidden="true" size={16} />
+          </button>
+        </div>
+      )}
+      {showSettings && (
+        <SettingsModal
+          settings={settings}
+          onSaved={(configuration) => {
+            setSettings(configuration)
+            notify('模型连接已保存。')
+          }}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
+      {showCreate && (
+        <Modal title="新建表情包" eyebrow="NEW STICKER PACK" onClose={() => setShowCreate(false)}>
+          <div className="field">
+            表情类型
+            <div className="segmented" role="group" aria-label="表情类型">
+              <button
+                className={newTextOnly ? '' : 'active'}
+                aria-pressed={!newTextOnly}
+                onClick={() => setNewTextOnly(false)}
+              >
+                图像表情
+              </button>
+              <button
+                className={newTextOnly ? 'active' : ''}
+                aria-pressed={newTextOnly}
+                onClick={() => setNewTextOnly(true)}
+              >
+                纯文字表情
+              </button>
+            </div>
+            <small>
+              {newTextOnly
+                ? '直接在本机排版，可生成 PNG 和 GIF。'
+                : '连接生图服务后，为同一个角色绘制整套表情。'}
+            </small>
+          </div>
+          <label className="field">
+            表情包名称<span className="optional">可稍后再定</span>
+            <input
+              value={newName}
+              maxLength={20}
+              onChange={(event) => setNewName(event.target.value)}
+              placeholder="比如：摸鱼小柴的打工日常"
+              autoFocus
+            />
+          </label>
+          <div className="field">
+            表情数量
+            <div className="segmented">
+              {([8, 16, 24] as const).map((count) => (
+                <button
+                  key={count}
+                  className={newCount === count ? 'active' : ''}
+                  aria-pressed={newCount === count}
+                  onClick={() => setNewCount(count)}
+                >
+                  {count} 张
+                </button>
+              ))}
+            </div>
+          </div>
+          <WechatModeSwitch
+            enabled={newWechatMode}
+            onChange={setNewWechatMode}
+            disabled={Boolean(action)}
+          />
+          {newWechatMode && (
+            <WechatAppreciationOptions
+              specs={specs}
+              selected={newAppreciationIds}
+              onChange={setNewAppreciationIds}
+              disabled={Boolean(action)}
+            />
+          )}
+          <footer className="modal-footer">
+            <span>新建作品不调用模型</span>
+            <button
+              className="button primary"
+              disabled={Boolean(action)}
+              onClick={() => void createProject()}
+            >
+              {action === 'create' ? (
+                <LoaderCircle aria-hidden="true" className="spin" size={16} />
+              ) : (
+                <Plus aria-hidden="true" size={16} />
+              )}
+              开始创作
+            </button>
+          </footer>
+        </Modal>
+      )}
+      {showProjectImport && (
+        <ProjectImportModal
+          offline={service === 'offline'}
+          onImport={importProject}
+          onClose={() => setShowProjectImport(false)}
+        />
+      )}
+      {webdavDialog && (
+        <WebdavModal
+          initialProjectId={webdavDialog.id}
+          offline={service === 'offline'}
+          onChanged={refreshAfterSync}
+          onClose={() => setWebdavDialog(null)}
+        />
+      )}
+      {project && generation && (
+        <GenerationModal
+          project={project}
+          settings={settings}
+          parameters={generation}
+          onConnect={() => {
+            setGeneration(null)
+            setShowSettings(true)
+          }}
+          onStart={startJob}
+          onProjectChange={acceptProject}
+          onClose={() => setGeneration(null)}
+        />
+      )}
+      {project && showExport && (
+        <ExportModal
+          project={project}
+          ids={showExport === 'selected' ? selectedIds : undefined}
+          initialProfile={
+            showExport !== 'selected' && project.wechatMode ? wechatProfile : 'archive'
+          }
+          onSaveCaptions={saveCaptions}
+          onWechatProfileChange={selectWechatProfile}
+          onClose={() => setShowExport(null)}
+          onResolve={resolveExportIssue}
+        />
+      )}
+      {showQuickGif && <QuickGifModal settings={settings} onClose={() => setShowQuickGif(false)} />}
+      {project && detail && (
+        <StickerDetail
+          key={project.id + detail}
+          project={project}
+          stickerId={detail}
+          initialFormat={step === 'gif' ? 'gif' : 'png'}
+          busy={busy}
+          onGenerate={(kind, note) => {
+            const id = detail
+            setDetail(null)
+            requestGeneration({ kind, ids: [id], note })
+          }}
+          onRestore={restoreSticker}
+          onRepair={repairSticker}
+          onEditGif={editGif}
+          onSaveCaptions={(settings) => saveCaptions(settings, detail)}
+          onClose={() => setDetail(null)}
+        />
+      )}
+      {projectDialog && (
+        <Modal
+          title={projectDialog.kind === 'copy' ? '复制为新作品' : '永久删除作品'}
+          onClose={() => {
+            if (action !== 'manage') setProjectDialog(null)
+          }}
+        >
+          {projectDialog.kind === 'copy' ? (
+            <>
+              <p className="modal-description">
+                复用清单、动作设计、参考图和已采用的定妆，开始一套新表情。
+              </p>
+              <label className="field">
+                新作品名称
+                <input
+                  value={copyName}
+                  maxLength={20}
+                  onChange={(event) => setCopyName(event.target.value)}
+                  autoFocus
+                />
+              </label>
+            </>
+          ) : (
+            <p className="modal-description">
+              永久删除「{projectDialog.item.name}」及其原图、成品和历史记录。此操作无法撤销。
+            </p>
+          )}
+          {projectError && (
+            <p className="error-box" role="alert">
+              {projectError}
+            </p>
+          )}
+          <footer className="modal-footer">
+            <button
+              className="button secondary"
+              disabled={action === 'manage'}
+              onClick={() => setProjectDialog(null)}
+            >
+              取消
+            </button>
+            <button
+              className={`button ${projectDialog.kind === 'purge' ? 'danger' : 'primary'}`}
+              disabled={action === 'manage' || (projectDialog.kind === 'copy' && !copyName.trim())}
+              onClick={() => void confirmProjectAction()}
+            >
+              {projectDialog.kind === 'copy' ? '复制作品' : '永久删除'}
+            </button>
+          </footer>
+        </Modal>
+      )}
+      {showHelp && (
+        <Modal
+          title="把小灵感，做成一整套表情"
+          eyebrow="A QUICK LITTLE GUIDE"
+          onClose={() => setShowHelp(false)}
+        >
+          <div className="help-steps">
+            {[
+              [
+                MessageCircle,
+                '聊聊想法',
+                '在右侧用 LLM 规划角色、文案和动作，也可以直接编辑需求清单。',
+              ],
+              [ImagePlus, '角色定妆', '生成定妆图，满意后锁定；保留历史版本，可以随时再选。'],
+              [
+                Square,
+                '先静后动',
+                '选一张静态图，描述要画的动作。也可以为多张表情分别设计分镜后批量生成。',
+              ],
+              [Layers, '物料与导出', '准备横幅、封面、图标和赞赏图，检查尺寸后导出 ZIP。'],
+            ].map(([Icon, title, description], index) => {
+              const HelpIcon = Icon as typeof MessageCircle
+              return (
+                <div key={index}>
+                  <span>
+                    <HelpIcon aria-hidden="true" size={21} />
+                  </span>
+                  <div>
+                    <h3>{title as string}</h3>
+                    <p>{description as string}</p>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+          <div className="privacy-note">
+            <Cable aria-hidden="true" size={18} />
+            <span>图像创作使用你在「模型连接」配置的生图服务。纯文字表情由本地排版。</span>
+          </div>
+          <footer className="modal-footer">
+            <span>你的作品，会自动保存在本机</span>
+            <button className="button primary" onClick={() => setShowHelp(false)}>
+              开始探索
+              <ArrowRight aria-hidden="true" size={16} />
+            </button>
+          </footer>
+        </Modal>
+      )}
+    </div>
+  )
+}

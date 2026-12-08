@@ -1,0 +1,56 @@
+import { z } from 'zod'
+import { captionQuery } from '../schemas.mjs'
+import { createExport, validateExport } from '../export.mjs'
+
+const exportQuery = z.object({
+  profile: z.enum(['archive', 'wechat-static', 'wechat-animated']).default('archive'),
+  ids: z
+    .string()
+    .regex(/^\d{2}(,\d{2}){0,23}$/u)
+    .transform((value) => value.split(','))
+    .optional(),
+  compress: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((value) => value === 'true'),
+  partial: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((value) => value === 'true'),
+})
+
+export function registerExport(app, context) {
+  const {
+    store,
+    runner,
+    quickGif,
+    webdav,
+    env,
+    authentication,
+    chatting,
+    editing,
+    ensureIdle,
+    editProject,
+    prepareArtworkPreview,
+    abortOnClose,
+    sendGifReview,
+  } = context
+  app.get('/api/projects/:id/export-check', async (request, response) =>
+    response.json(
+      await validateExport(store, store.getProject(request.params.id), {
+        ...exportQuery.parse(request.query),
+        captions: captionQuery.parse(request.query),
+        signal: abortOnClose(response),
+      }),
+    ),
+  )
+  app.get('/api/projects/:id/export', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    const { buffer, validation } = await createExport(store, project, {
+      ...exportQuery.parse(request.query),
+      captions: captionQuery.parse(request.query),
+      signal: abortOnClose(response),
+    })
+    response.attachment(`${validation.wechatName || project.plan.name}.zip`).send(buffer)
+  })
+}

@@ -1,0 +1,88 @@
+import { promises as fs } from 'node:fs'
+import { createServer } from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import assert from 'node:assert/strict'
+import sharp from 'sharp'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createApp } from '../server/index.mjs'
+import { seedLegacyProject } from './sticker-fixtures.mjs'
+import { dogSvg } from '../shared/sticker-illustration.mjs'
+
+export async function temporaryDirectory(test) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'emoji-studio-test-'))
+  test.after(async () => {
+    const resolved = await fs.realpath(directory)
+    const temporaryRoot = await fs.realpath(os.tmpdir())
+    const relative = path.relative(temporaryRoot, resolved)
+    // Windows 上递归清理前，验证绝对目标位于专用测试临时目录内。
+    assert.ok(
+      !relative.startsWith('..') &&
+        !path.isAbsolute(relative) &&
+        path.basename(resolved).startsWith('emoji-studio-test-'),
+    )
+    await fs.rm(resolved, { recursive: true, force: true })
+  })
+  return directory
+}
+
+export async function listen(test, app) {
+  const server = createServer(app)
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  test.after(async () => {
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+  })
+  return `http://127.0.0.1:${server.address().port}`
+}
+
+export async function fixture(test, { seed = false } = {}) {
+  const dataDirectory = await temporaryDirectory(test)
+  const { app, store, runner } = await createApp({
+    dataDirectory: path.join(dataDirectory, '.data'),
+    env: {},
+  })
+  if (seed) await seedLegacyProject(store)
+  const base = await listen(test, app)
+  const request = async (route, method = 'GET', body, expected = 200, headers = {}) => {
+    const response = await fetch(`${base}/api${route}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...headers },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    })
+    const result = await response.json()
+    assert.equal(response.status, expected, JSON.stringify(result))
+    return result
+  }
+  const waitJob = async (projectId, jobId) => {
+    const deadline = Date.now() + 30000
+    while (Date.now() < deadline) {
+      const project = await request(`/projects/${projectId}`)
+      const job = project.jobs.find((item) => item.id === jobId)
+      if (!['queued', 'running'].includes(job.status)) return { project, job }
+      await delay(50)
+    }
+    throw new Error('测试任务超时')
+  }
+  return { base, store, runner, request, waitJob, dataDirectory }
+}
+
+export async function readBody(request) {
+  const chunks = []
+  for await (const chunk of request) chunks.push(chunk)
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+export function json(response, value, status = 200) {
+  response.writeHead(status, { 'Content-Type': 'application/json' })
+  response.end(JSON.stringify(value))
+}
+
+export async function connectMockImage(test, request) {
+  const png = await sharp(Buffer.from(dogSvg())).png().toBuffer()
+  const baseUrl = await listen(test, async (incoming, response) => {
+    await readBody(incoming)
+    json(response, { data: [{ b64_json: png.toString('base64') }] })
+  })
+  await request('/settings', 'PUT', { image: { baseUrl } })
+}

@@ -1,0 +1,17 @@
+*
+!Dockerfile
+!package.json
+!package-lock.json
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!index.html
+!tsconfig.json
+!vite.config.ts
+!public/
+!public/**
+!server/
+!server/**
+!shared/
+!shared/**
+!src/
+!src/**

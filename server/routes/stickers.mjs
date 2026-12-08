@@ -1,0 +1,183 @@
+import sharp from 'sharp'
+import { z } from 'zod'
+import { matchesSticker, selectStickerVersion } from '../versions.mjs'
+import { checkImage, compactImage, cropArtwork, editStickerGif } from '../images.mjs'
+import {
+  findDuplicateArtwork,
+  readImageUpload,
+  saveArtworkSource,
+  saveStaticSticker,
+} from '../sticker-assets.mjs'
+import { stickerDownloadName } from '../../shared/sticker-download.mjs'
+import { captionQuery, imageUploadSchema, stickerRepairSchema } from '../schemas.mjs'
+import { safeProviderError } from '../providers.mjs'
+import { WECHAT_STICKER_LIMIT } from '../export.mjs'
+import { renderGifArtwork, renderStickerDownload } from '../captions.mjs'
+
+const downloadQuery = z.object({
+  format: z.enum(['png', 'gif']),
+  preview: z.enum(['true', 'false']).optional(),
+  still: z.enum(['true', 'false']).optional(),
+  compression: z.literal('wechat').optional(),
+})
+const gifEditBody = z
+  .object({
+    assetId: z.string().uuid(),
+    delays: z.array(z.number().int().min(10).max(10000).multipleOf(10)).min(2).max(60).optional(),
+    replacement: z
+      .object({ frame: z.number().int().min(1).max(60), dataUrl: imageUploadSchema })
+      .optional(),
+  })
+  .refine(({ delays, replacement }) => delays || replacement, '请调整时长或选择替换图片。')
+
+export function registerStickers(app, context) {
+  const {
+    store,
+    runner,
+    quickGif,
+    webdav,
+    env,
+    authentication,
+    chatting,
+    editing,
+    ensureIdle,
+    editProject,
+    prepareArtworkPreview,
+    abortOnClose,
+    sendGifReview,
+  } = context
+  app.post(
+    '/api/projects/:id/stickers/:stickerId/versions/:versionId',
+    async (request, response) => {
+      const project = store.getProject(request.params.id)
+      ensureIdle(project)
+      const item = project.plan.stickers.find(
+        (candidate) => candidate.id === request.params.stickerId,
+      )
+      const state = project.stickers[request.params.stickerId]
+      const version = state?.versions.find((asset) => asset.id === request.params.versionId)
+      if (!item || !version) return response.status(404).json({ error: '找不到这个历史版本。' })
+      const duplicate =
+        version.type === 'png' &&
+        matchesSticker(project, item, version) &&
+        findDuplicateArtwork(project, item, version)
+      if (duplicate)
+        return response
+          .status(422)
+          .json({ error: `历史画面与「${duplicate.label}」高度重复，请选择其他版本。` })
+      selectStickerVersion(project, item, version)
+      await store.saveProject(project)
+      response.json(project)
+    },
+  )
+  app.post('/api/projects/:id/stickers/:stickerId/repair', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    ensureIdle(project)
+    const item = project.plan.stickers.find((sticker) => sticker.id === request.params.stickerId)
+    if (!item) return response.status(404).json({ error: '找不到这张表情。' })
+    if (project.plan.textMode === 'text-only' || !project.characterLocked)
+      return response
+        .status(400)
+        .json({ error: '修图需要先采用角色定妆。纯文字表情可直接改文案后重绘。' })
+    const repair = stickerRepairSchema.parse(request.body)
+    editing.add(project.id)
+    try {
+      let source, bytes, crop
+      if (repair.type === 'crop') {
+        const saved = project.stickers[item.id]?.repairSource
+        if (!saved || saved.asset.id !== repair.sourceId || !matchesSticker(project, item, saved))
+          return response.status(409).json({ error: '原图已更新，请重新打开这张表情再裁切。' })
+        source = saved.asset
+        crop = repair.crop
+        bytes = await cropArtwork(await store.readAsset(project.id, source), crop)
+      } else {
+        const artwork = await readImageUpload(repair.dataUrl)
+        source = await saveArtworkSource(store, project.id, 'sticker-upload.png', artwork)
+        bytes = artwork.bytes
+      }
+      await saveStaticSticker(store, project, item, bytes, {
+        source,
+        crop,
+        model: repair.type === 'crop' ? '手动裁切' : '本地上传',
+      })
+      await store.saveProject(project)
+      response.json(project)
+    } catch (error) {
+      // Keep the original selected version, and allow the rejected source to be trimmed again.
+      await store.saveProject(project)
+      response
+        .status(error.status || 422)
+        .json({ error: safeProviderError(error, store.settings), project })
+    } finally {
+      editing.delete(project.id)
+    }
+  })
+  app.put('/api/projects/:id/stickers/:stickerId/gif-frames', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    const stickerId = request.params.stickerId
+    const { assetId, delays, replacement } = gifEditBody.parse(request.body)
+    response.json(
+      await editProject(project, async () => {
+        const state = project.stickers[stickerId]
+        const previous = state?.gif
+        if (!previous || previous.id !== assetId || state.gifStale || state.stale)
+          throw Object.assign(new Error('动图已更新或失效，请重新打开最新版本。'), { status: 409 })
+        const source = await renderGifArtwork(store, project, stickerId, previous)
+        const bytes = await editStickerGif(source, {
+          delays,
+          replacement: replacement && {
+            frame: replacement.frame,
+            bytes: (await readImageUpload(replacement.dataUrl)).bytes,
+          },
+        })
+        const inspection = await checkImage(bytes, 240, 240, { gif: true })
+        const asset = {
+          ...(await store.asset(project.id, 'sticker-' + stickerId + '.gif', bytes, {
+            model: '本地动图编辑',
+            demo: previous.demo,
+          })),
+          inspection,
+          frames: inspection.frames,
+          bakedCaption: false,
+          sourcePngId: previous.sourcePngId,
+          animationSignature: previous.animationSignature,
+        }
+        state.gif = asset
+        state.versions.push({ ...asset, type: 'gif' })
+        try {
+          return await store.saveProject(project)
+        } catch (error) {
+          state.versions.pop()
+          state.gif = previous
+          throw error
+        }
+      }),
+    )
+  })
+  app.get('/api/projects/:id/stickers/:stickerId/download', async (request, response) => {
+    const project = structuredClone(store.getProject(request.params.id))
+    const { format, preview, still, compression } = downloadQuery.parse(request.query)
+    const item = project.plan.stickers.find(({ id }) => id === request.params.stickerId)
+    const state = item && project.stickers[item.id]
+    const asset = state?.[format]
+    if (!asset || (format === 'gif' && state.gifStale))
+      throw Object.assign(new Error('没有可下载的表情文件。'), { status: 404 })
+    const filename = `${stickerDownloadName(item)}.${format}`
+    let bytes = await renderStickerDownload(
+      store,
+      project,
+      item,
+      asset,
+      format,
+      captionQuery.parse(request.query),
+    )
+    if (format === 'gif' && preview === 'true' && compression === 'wechat')
+      bytes = await compactImage(bytes, { gif: true, maxBytes: WECHAT_STICKER_LIMIT * 1024 })
+    if (format === 'gif' && preview === 'true' && still === 'true') {
+      response.type('image/png').send(await sharp(bytes).png().toBuffer())
+      return
+    }
+    if (preview !== 'true') response.attachment(filename)
+    response.type(`image/${format}`).send(bytes)
+  })
+}

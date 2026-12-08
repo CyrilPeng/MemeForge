@@ -1,0 +1,730 @@
+import { createHash, randomUUID } from 'node:crypto'
+import sharp from 'sharp'
+import { MATERIAL_SPECS, selectedAppreciationIds } from './specs.mjs'
+import {
+  composeLocalWechatMaterial,
+  wechatIconReference,
+  wechatMaterialPrompt,
+  wechatMaterialReference,
+  wechatPalette,
+} from './wechat-materials.mjs'
+import {
+  animationSignature,
+  materialSignature,
+  rememberMaterial,
+  textMaterialSource,
+} from './versions.mjs'
+import { saveArtworkSource, saveStaticSticker } from './sticker-assets.mjs'
+import { readStickerArtwork } from './captions.mjs'
+import { generateImage, safeProviderError } from './providers.mjs'
+import { planStickerAnimation, renderStickerGif, supportsStoryboard } from './animation.mjs'
+import { jobSchema, supportsDrawing, supportsPlanning } from './schemas.mjs'
+import {
+  normalizePortrait,
+  prepareArtwork,
+  gridCells,
+  cropArtwork,
+  composeMaterial,
+  checkImage,
+  artworkFingerprint,
+  artworkLooksDuplicated,
+  fitWechatMaterialSize,
+  normalizeWechatMaterial,
+} from './images.mjs'
+
+function wechatMaterialTargets(project, ids) {
+  const optional = new Set(selectedAppreciationIds(project))
+  return MATERIAL_SPECS.filter(({ id, wechat }) => {
+    if (ids) return ids.includes(id)
+    const asset = project.materials[id]
+    return (wechat.required || optional.has(id)) && (!asset?.wechat || asset.stale)
+  })
+}
+
+export function targetsFor(project, parameters) {
+  if (parameters.kind === 'portrait') return [{ id: 'portrait', label: '角色定妆图' }]
+  if (parameters.kind === 'materials') {
+    const selected =
+      parameters.ids ||
+      (parameters.materialMode === 'wechat'
+        ? wechatMaterialTargets(project).map(({ id }) => id)
+        : MATERIAL_SPECS.filter(
+            (spec) => !project.materials[spec.id] || project.materials[spec.id].stale,
+          ).map(({ id }) => id))
+    if (selected.some((id) => !MATERIAL_SPECS.some((spec) => spec.id === id)))
+      throw Object.assign(new Error('物料编号无效'), { status: 400 })
+    return MATERIAL_SPECS.filter((spec) => selected.includes(spec.id)).map((spec) => ({
+      id: spec.id,
+      label: spec.name,
+    }))
+  }
+  const selected =
+    parameters.ids ||
+    project.plan.stickers
+      .filter((item) =>
+        parameters.kind === 'gif'
+          ? project.stickers[item.id]?.png &&
+            !project.stickers[item.id]?.stale &&
+            (!project.stickers[item.id]?.gif ||
+              project.stickers[item.id]?.gifStale ||
+              (parameters.gifMode === 'storyboard' &&
+                !project.stickers[item.id].gif.animationSignature))
+          : !project.stickers[item.id]?.png || project.stickers[item.id]?.stale,
+      )
+      .map((item) => item.id)
+  if (selected.some((id) => !project.plan.stickers.some((item) => item.id === id)))
+    throw Object.assign(new Error('表情编号无效'), { status: 400 })
+  const targets = project.plan.stickers
+    .filter((item) => selected.includes(item.id))
+    .map((item) => ({ id: item.id, label: item.label }))
+  if (parameters.kind === 'stickers') {
+    const fullPack = !parameters.ids || targets.length === project.plan.stickers.length
+    const ids = parameters.wechatMaterialIds ?? (project.wechatMode && fullPack ? undefined : [])
+    targets.push(
+      ...wechatMaterialTargets(project, ids).map(({ id, name }) => ({
+        id,
+        label: name,
+        kind: 'materials',
+      })),
+    )
+  }
+  return targets
+}
+
+export function estimateJob(project, parameters, settings) {
+  const targets = targetsFor(project, parameters)
+  const attached = targets.filter(({ kind }) => kind === 'materials').length
+  const stickerCount = targets.length - attached
+  const textOnly = project.plan.textMode === 'text-only'
+  let calls = 0
+  if (parameters.kind === 'portrait') calls = 1
+  if (parameters.kind === 'stickers' && !textOnly)
+    calls =
+      settings.image.batchMode === 'grid' && stickerCount > 1
+        ? Math.ceil(stickerCount / 8)
+        : stickerCount
+  if (parameters.kind === 'gif')
+    calls =
+      parameters.gifMode === 'ai'
+        ? targets.length * parameters.frames
+        : parameters.gifMode === 'native' || parameters.gifMode === 'storyboard'
+          ? targets.length
+          : 0
+  let materialCalls = textOnly ? 0 : attached
+  if (parameters.kind === 'materials' && !textOnly) {
+    if (parameters.materialMode === 'wechat') materialCalls = targets.length
+    if (parameters.materialMode === 'ai')
+      materialCalls = targets.filter((item) => !['cover', 'icon'].includes(item.id)).length
+  }
+  calls += materialCalls
+  const planningCalls =
+    parameters.kind === 'gif' &&
+    parameters.gifMode === 'storyboard' &&
+    targets.length === 1 &&
+    parameters.action &&
+    parameters.autoPlan
+      ? 1
+      : 0
+  return {
+    targets,
+    calls,
+    materialCalls,
+    planningCalls,
+    needsImageConnection:
+      calls > 0 &&
+      !supportsDrawing(
+        settings,
+        parameters.kind === 'gif' && parameters.gifMode === 'native'
+          ? settings.gif.endpoint
+          : settings.image.baseUrl,
+      ),
+    model: settings.image.model,
+    outputs: targets.length,
+  }
+}
+
+function requireReady(project, parameters, store) {
+  if (parameters.kind === 'portrait') {
+    if (!project.plan.character.trim() && !project.references.length)
+      throw Object.assign(new Error('请先填写角色描述或上传参考图。'), { status: 400 })
+    return
+  }
+  const textOnly = project.plan.textMode === 'text-only'
+  const localMotion = parameters.kind === 'gif' && parameters.gifMode === 'motion'
+  if (parameters.kind === 'stickers' && textOnly) return
+  if (parameters.kind === 'materials' && textOnly) {
+    if (!textMaterialSource(project))
+      throw Object.assign(new Error('请先生成至少一张有效的纯文字表情，再制作物料。'), {
+        status: 400,
+      })
+    return
+  }
+  if (parameters.kind === 'gif' && textOnly && !localMotion)
+    throw Object.assign(new Error('纯文字表情请选择本地轻动效。'), { status: 400 })
+  if (!(textOnly && localMotion) && (!store.activePortrait(project) || !project.characterLocked))
+    throw Object.assign(new Error('请先在角色定妆页选择并锁定一个角色版本。'), { status: 400 })
+  if (parameters.kind === 'gif') {
+    const targets = targetsFor(project, parameters)
+    if (parameters.gifMode === 'storyboard') {
+      if (!supportsStoryboard(store.settings))
+        throw Object.assign(new Error('AI 动作分镜需要配置生图模型并启用参考图编辑。'), {
+          status: 400,
+        })
+      if (parameters.action && targets.length !== 1)
+        throw Object.assign(new Error('一句动作描述用于单张动图。批量生成请分别填写动作分镜。'), {
+          status: 400,
+        })
+      if (parameters.action && parameters.autoPlan && !supportsPlanning(store.settings))
+        throw Object.assign(new Error('请连接 LLM，或使用动作描述直接生成。'), { status: 400 })
+      const missing = targets.filter(
+        ({ id }) => !project.plan.stickers.find((item) => item.id === id)?.animation,
+      )
+      if (missing.length && !parameters.action)
+        throw Object.assign(
+          new Error(
+            '请填写动作描述或补齐这些表情的分镜。' + missing.map(({ label }) => label).join('、'),
+          ),
+          { status: 400 },
+        )
+    }
+    for (const target of targets) {
+      if (!project.stickers[target.id]?.png || project.stickers[target.id].stale)
+        throw Object.assign(new Error(`请先生成「${target.label}」的有效静态表情。`), {
+          status: 400,
+        })
+    }
+  }
+}
+
+export class JobRunner {
+  constructor(store) {
+    this.store = store
+    this.queue = []
+    this.controllers = new Map()
+    this.pendingWrites = new Map()
+    this.running = false
+  }
+
+  async create(project, parameters, resumeOf) {
+    if (project.jobs.some((job) => ['queued', 'running'].includes(job.status)))
+      throw Object.assign(new Error('这份作品有任务正在进行，请等它完成或先取消。'), {
+        status: 409,
+      })
+    requireReady(project, parameters, this.store)
+    const settings = structuredClone(this.store.settings)
+    const estimate = estimateJob(project, parameters, settings)
+    if (!estimate.targets.length)
+      throw Object.assign(new Error('没有待生成的项目。可选择一张表情或物料重新生成。'), {
+        status: 400,
+      })
+    const usesNativeGif = parameters.kind === 'gif' && parameters.gifMode === 'native'
+    if (usesNativeGif && !settings.gif.endpoint)
+      throw Object.assign(new Error('请先配置自定义 GIF 接口地址。'), { status: 400 })
+    if (estimate.needsImageConnection)
+      throw Object.assign(new Error('请在「模型连接」配置生图服务。'), {
+        status: 400,
+      })
+    const job = {
+      id: randomUUID(),
+      projectId: project.id,
+      planRevision: project.planRevision,
+      portraitId: project.selectedPortraitId,
+      ...(resumeOf && { resumeOf }),
+      kind: parameters.kind,
+      parameters,
+      status: 'queued',
+      total: estimate.outputs,
+      progress: 0,
+      succeeded: 0,
+      calls: 0,
+      estimatedCalls: estimate.calls + estimate.planningCalls,
+      model: estimate.calls ? settings.image.model : '本地处理',
+      items: estimate.targets.map((target) => ({ ...target, status: 'queued' })),
+      createdAt: new Date().toISOString(),
+    }
+    project.jobs.unshift(job)
+    const controller = new AbortController()
+    this.controllers.set(job.id, controller)
+    const write = this.store.saveProject(project)
+    this.pendingWrites.set(job.id, write)
+    try {
+      await write
+    } catch (error) {
+      this.controllers.delete(job.id)
+      project.jobs = project.jobs.filter(({ id }) => id !== job.id)
+      throw error
+    } finally {
+      this.pendingWrites.delete(job.id)
+    }
+    this.queue.push({
+      project,
+      job,
+      settings,
+      plan: structuredClone(project.plan),
+      portrait: this.store.activePortrait(project),
+      references: [...project.references],
+      controller,
+    })
+    setImmediate(() => {
+      void this.drain()
+    })
+    return job
+  }
+
+  async resume(project, id, ensureIdle) {
+    const index = project.jobs.findIndex((job) => job.id === id)
+    const job = project.jobs[index]
+    if (!job?.interrupted)
+      throw Object.assign(new Error('找不到可续跑的中断任务。'), { status: 404 })
+    const existing = project.jobs.find((candidate) => candidate.resumeOf === id)
+    if (existing) {
+      await this.pendingWrites.get(existing.id)
+      return existing
+    }
+    ensureIdle(project)
+    if (
+      (job.planRevision !== undefined && job.planRevision !== project.planRevision) ||
+      (job.portraitId !== undefined && job.portraitId !== project.selectedPortraitId)
+    )
+      throw Object.assign(new Error('作品清单或定妆已变更，请按当前清单重新选择需要生成的素材。'), {
+        status: 409,
+      })
+    const completed = new Set()
+    for (const later of project.jobs.slice(0, index))
+      for (const item of later.items)
+        if (item.status === 'completed') completed.add((item.kind || later.kind) + ':' + item.id)
+    const pending = job.items.filter(
+      (item) =>
+        item.status !== 'completed' && !completed.has((item.kind || job.kind) + ':' + item.id),
+    )
+    if (!pending.length) throw Object.assign(new Error('这个任务的素材已补齐。'), { status: 409 })
+    const primary = pending.filter((item) => item.kind !== 'materials').map(({ id }) => id)
+    const materials = pending.filter((item) => item.kind === 'materials').map(({ id }) => id)
+    const parameters =
+      job.kind === 'stickers' && !primary.length
+        ? { kind: 'materials', materialMode: 'wechat', ids: materials, note: job.parameters.note }
+        : {
+            ...job.parameters,
+            ids: job.kind === 'portrait' ? undefined : primary,
+            ...(job.kind === 'stickers' && { wechatMaterialIds: materials }),
+          }
+    return this.create(project, jobSchema.parse(parameters), id)
+  }
+
+  async cancel(project, id) {
+    const job = project.jobs.find((item) => item.id === id)
+    if (!job) throw Object.assign(new Error('找不到任务'), { status: 404 })
+    if (!['queued', 'running'].includes(job.status)) return job
+    this.controllers.get(id)?.abort()
+    if (job.status === 'queued') {
+      job.status = 'cancelled'
+      job.finishedAt = new Date().toISOString()
+    }
+    job.cancelling = true
+    await this.store.saveProject(project)
+    return job
+  }
+
+  touch(project) {
+    this.store.scheduleSave(project).catch((error) => {
+      console.error('进度暂存未完成，素材会在任务结束时保存。', error.message)
+    })
+  }
+
+  async drain() {
+    if (this.running) return
+    this.running = true
+    try {
+      while (this.queue.length) {
+        const context = this.queue.shift()
+        if (context.controller.signal.aborted) {
+          this.controllers.delete(context.job.id)
+          continue
+        }
+        try {
+          await this.execute(context)
+        } catch (error) {
+          context.job.status = 'failed'
+          context.job.error = safeProviderError(error, context.settings)
+          this.controllers.delete(context.job.id)
+          try {
+            await this.store.saveProject(context.project)
+          } catch {
+            console.error('作品保存未完成，请检查本地数据目录是否被占用。')
+          }
+        }
+      }
+    } finally {
+      this.running = false
+    }
+  }
+
+  async execute(context) {
+    const { project, job, settings, controller } = context
+    job.status = 'running'
+    job.startedAt = new Date().toISOString()
+    try {
+      await this.store.saveProject(project)
+      const primaryItems = job.items.filter((item) => item.kind !== 'materials')
+      if (
+        job.kind === 'stickers' &&
+        settings.image.batchMode === 'grid' &&
+        context.plan.textMode !== 'text-only' &&
+        primaryItems.length > 1
+      )
+        await this.runGrids(context, primaryItems)
+      else await this.runItems(context, primaryItems)
+      await this.runItems(
+        context,
+        job.items.filter((item) => item.kind === 'materials'),
+      )
+      job.status = job.succeeded === job.total ? 'completed' : job.succeeded ? 'partial' : 'failed'
+      if (job.status === 'failed')
+        job.error = job.items.find((item) => item.error)?.error || '生成失败，可以重新尝试。'
+    } catch (error) {
+      job.status = controller.signal.aborted ? 'cancelled' : 'failed'
+      job.error = safeProviderError(error, settings)
+      for (const item of job.items)
+        if (['running', 'queued'].includes(item.status))
+          item.status = controller.signal.aborted ? 'cancelled' : 'failed'
+    } finally {
+      job.finishedAt = new Date().toISOString()
+      job.cancelling = false
+      this.controllers.delete(job.id)
+      await this.store.saveProject(project)
+    }
+  }
+
+  async runItems(context, items) {
+    const { project, job, settings, controller } = context
+    for (const item of items) {
+      controller.signal.throwIfAborted()
+      item.status = 'running'
+      this.touch(project)
+      try {
+        await this.runItem(context, item)
+        item.status = 'completed'
+        job.succeeded++
+      } catch (error) {
+        if (controller.signal.aborted) throw error
+        item.status = 'failed'
+        item.error = safeProviderError(error, settings)
+      }
+      job.progress++
+      await this.store.saveProject(project)
+    }
+  }
+
+  async references(context, { stickerSource } = {}) {
+    const references = []
+    if (stickerSource) references.push({ bytes: stickerSource })
+    if (context.portrait)
+      references.push({ bytes: await this.store.readAsset(context.project.id, context.portrait) })
+    for (const asset of context.references.slice(0, context.portrait ? 1 : 3))
+      references.push({ bytes: await this.store.readAsset(context.project.id, asset) })
+    return references
+  }
+
+  async image(context, prompt, label, references, { opaque = false } = {}) {
+    return generateImage({
+      settings: context.settings,
+      prompt,
+      label,
+      references,
+      opaque,
+      signal: context.controller.signal,
+      onUsage: async (record) => {
+        context.project.usage.unshift({ ...record, id: randomUUID(), jobId: context.job.id })
+        context.job.calls++
+        this.touch(context.project)
+      },
+    })
+  }
+
+  artPrompt(plan, item, note = '') {
+    return `Create ONE original chat sticker illustration. Character identity: ${plan.character}. Art style: ${plan.style}. Expression and action: ${item.label}; ${item.prompt}. ${note ? `Additional direction: ${note}.` : ''} Match the reference character's face, colors, proportions, clothing, and outline exactly. Full character centered with clear margins. Transparent background; if unavailable use pure solid white. No text, letters, watermark, borders or grid.`
+  }
+
+  async saveSticker(context, item, source, grid) {
+    const sticker = context.plan.stickers.find((candidate) => candidate.id === item.id)
+    const usesModel = context.plan.textMode !== 'text-only'
+    const artwork = usesModel && !grid ? await prepareArtwork(source) : null
+    return saveStaticSticker(this.store, context.project, sticker, artwork?.bytes || source, {
+      model: usesModel ? context.settings.image.model : '本地排版',
+      source:
+        grid?.asset ||
+        (artwork &&
+          (await saveArtworkSource(
+            this.store,
+            context.project.id,
+            `sticker-${item.id}-original.png`,
+            artwork,
+          ))),
+      crop: grid?.crop,
+      clipEdges: grid?.clipEdges,
+    })
+  }
+
+  async runItem(context, item) {
+    const { project, plan, settings, job } = context
+    const parameters = job.parameters
+    if (job.kind === 'materials' || item.kind === 'materials')
+      return this.runMaterial(context, item)
+    if (job.kind === 'portrait') {
+      const prompt = `Original character design for a consistent sticker pack. ${plan.character}. ${plan.style}. ${parameters.note}. Full body, one character only, readable expressive face, iconic silhouette, centered, transparent background or pure white. No text, no watermark, no character sheet.`
+      const source = await this.image(context, prompt, '角色定妆', await this.references(context))
+      const png = await normalizePortrait(source)
+      const asset = await this.store.asset(project.id, 'portrait.png', png, {
+        model: settings.image.model,
+        prompt,
+      })
+      asset.inspection = await checkImage(png, 768, 768)
+      project.portraits.push(asset)
+      project.candidatePortraitId = asset.id
+    }
+    if (job.kind === 'stickers') {
+      const sticker = plan.stickers.find((candidate) => candidate.id === item.id)
+      const source =
+        plan.textMode === 'text-only'
+          ? null
+          : await this.image(
+              context,
+              this.artPrompt(plan, sticker, parameters.note),
+              `静态表情 ${item.label}`,
+              await this.references(context),
+            )
+      await this.saveSticker(context, item, source)
+    }
+    if (job.kind === 'gif') {
+      const sticker = plan.stickers.find((candidate) => candidate.id === item.id)
+      const source = await readStickerArtwork(this.store, project, project.stickers[item.id].png)
+      const signal = context.controller.signal
+      const onUsage = async (record) => {
+        project.usage.unshift({ ...record, id: randomUUID(), jobId: job.id })
+        job.calls++
+        this.touch(project)
+      }
+      const designsAction = parameters.gifMode === 'storyboard' && Boolean(parameters.action)
+      let animation = sticker.animation
+      if (designsAction) {
+        if (parameters.autoPlan) {
+          item.detail = '正在设计动作分镜'
+          this.touch(project)
+        }
+        animation = await planStickerAnimation({
+          settings,
+          plan,
+          sticker,
+          action: parameters.action,
+          autoPlan: parameters.autoPlan,
+          signal,
+          onUsage,
+        })
+        item.detail = '正在绘制动作分镜'
+        this.touch(project)
+      }
+      const {
+        buffer: gif,
+        frames: actualFrames,
+        storyboard,
+      } = await renderStickerGif({
+        source,
+        options: parameters,
+        settings,
+        signal,
+        prompt: this.artPrompt(plan, sticker, parameters.action || parameters.note),
+        label: `GIF ${item.label}`,
+        animation,
+        references: ['ai', 'storyboard'].includes(parameters.gifMode)
+          ? await this.references(context, { stickerSource: source })
+          : undefined,
+        onFrame: async (frame) => {
+          item.detail = `正在生成第 ${frame}/${parameters.frames} 帧`
+          this.touch(project)
+        },
+        onUsage,
+      })
+      const asset = await this.store.asset(project.id, `sticker-${item.id}.gif`, gif, {
+        model: parameters.gifMode === 'motion' ? '本地轻动效' : settings.image.model,
+      })
+      asset.inspection = await checkImage(gif, 240, 240, { gif: true })
+      asset.frames = actualFrames
+      asset.bakedCaption = false
+      asset.sourcePngId = project.stickers[item.id].png.id
+      if (parameters.gifMode !== 'motion') asset.animationSignature = animationSignature(animation)
+      if (storyboard) {
+        asset.storyboard = await this.store.asset(
+          project.id,
+          `sticker-${item.id}-storyboard.png`,
+          storyboard,
+        )
+      }
+      if (
+        designsAction &&
+        animationSignature(sticker.animation) !== animationSignature(animation)
+      ) {
+        project.plan.stickers.find(({ id }) => id === item.id).animation = animation
+        project.planRevision++
+        delete project.animationDrafts[item.id]
+      }
+      project.stickers[item.id].gif = asset
+      project.stickers[item.id].gifStale = false
+      project.stickers[item.id].versions.push({ ...asset, type: 'gif' })
+    }
+  }
+
+  async runMaterial(context, item) {
+    const { project, plan, settings, job, portrait, controller } = context
+    const spec = MATERIAL_SPECS.find(({ id }) => id === item.id)
+    const wechat = item.kind === 'materials' || job.parameters.materialMode === 'wechat'
+    const appreciation = wechat && !spec.wechat.required
+    const compact = wechat && ['cover', 'icon'].includes(spec.id)
+    const textOnly = plan.textMode === 'text-only'
+    const textSticker = textOnly ? textMaterialSource(project) : undefined
+    if (textOnly && !textSticker) throw new Error('请先生成至少一张有效的纯文字表情。')
+    const callsModel =
+      !textOnly &&
+      (wechat || (job.parameters.materialMode === 'ai' && !['cover', 'icon'].includes(spec.id)))
+    const stickerReference =
+      (appreciation || (compact && callsModel)) && wechatMaterialReference(project, plan, spec.id)
+    const stickerSource =
+      stickerReference && (await readStickerArtwork(this.store, project, stickerReference.asset))
+    const palette = wechat ? wechatPalette(project.id) : undefined
+    const prompt = !callsModel
+      ? ''
+      : wechat
+        ? wechatMaterialPrompt(plan, spec, job.parameters.note, stickerReference?.item)
+        : `Create an expressive illustration of this exact reference character for sticker-pack ${spec.name}. ${plan.character}. ${plan.style}. ${job.parameters.note}. Friendly welcoming gesture, centered character, transparent background or pure white. No text or lettering.`
+
+    let png
+    if (callsModel) {
+      const references = await this.references(context)
+      if (wechat && spec.wechat.transparent) references.splice(1)
+      if (stickerSource) {
+        const bytes = compact ? await wechatIconReference(stickerSource) : stickerSource
+        references.splice(1, 0, { bytes })
+      }
+      if (
+        wechat &&
+        spec.id === 'icon' &&
+        (settings.image.protocol === 'chat-completions' || settings.image.supportsEdits)
+      )
+        references[0].bytes = await wechatIconReference(references[0].bytes)
+      const source = await this.image(context, prompt, spec.name, references, {
+        opaque: wechat && !spec.wechat.transparent,
+      })
+      png = wechat
+        ? await normalizeWechatMaterial(source, spec, palette[0])
+        : await composeMaterial(await normalizePortrait(source), spec)
+    } else {
+      const source =
+        stickerSource || (await this.store.readAsset(project.id, textSticker ?? portrait))
+      png = wechat
+        ? await composeLocalWechatMaterial(source, spec, { textOnly, palette })
+        : await composeMaterial(source, spec, { textOnly })
+    }
+    if (wechat) png = await fitWechatMaterialSize(png, spec)
+    const inspection = await checkImage(png, spec.width, spec.height)
+    if (wechat && inspection.transparent !== spec.wechat.transparent)
+      throw new Error(`${spec.name}需要${spec.wechat.transparent ? '透明' : '不透明的彩色'}背景。`)
+    let contentHash
+    let fingerprint
+    if (wechat && callsModel && spec.id !== 'banner') {
+      contentHash = createHash('sha256').update(png).digest('hex')
+      if (compact) fingerprint = await artworkFingerprint(png)
+      for (const other of this.store.listProjects()) {
+        if (other.id === project.id) continue
+        const previous = other.materials[spec.id]
+        const matchesHash =
+          previous?.contentHash === contentHash ||
+          other.materialVersions[spec.id]?.some((version) => version.contentHash === contentHash)
+        const matchesArtwork = artworkLooksDuplicated(
+          fingerprint,
+          previous?.artworkInfo?.fingerprint,
+        )
+        if (matchesHash || matchesArtwork)
+          throw new Error(`${spec.name}与「${other.plan.name}」高度重复，请调整主题特征后重绘。`)
+      }
+    }
+    controller.signal.throwIfAborted()
+    const asset = await this.store.asset(project.id, spec.filename, png, {
+      model: callsModel ? settings.image.model : '本地排版',
+      prompt,
+    })
+    asset.inspection = inspection
+    if (wechat) asset.wechat = true
+    if (contentHash) asset.contentHash = contentHash
+    if (fingerprint) asset.artworkInfo = { opaque: !inspection.transparent, fingerprint }
+    if (textSticker) asset.sourcePngId = (stickerReference?.asset || textSticker).id
+    else {
+      asset.sourcePortraitId = portrait.id
+      asset.signature = materialSignature(plan, spec.id, wechat)
+    }
+    rememberMaterial(project, spec.id, asset)
+  }
+
+  async runGrids(context, items) {
+    const { job, plan, project, controller } = context
+    const references = await this.references(context)
+    for (let offset = 0; offset < items.length; offset += 8) {
+      controller.signal.throwIfAborted()
+      const group = items.slice(offset, offset + 8)
+      group.forEach((item) => {
+        item.status = 'running'
+      })
+      this.touch(project)
+      try {
+        if (group.length === 1) {
+          await this.runItem(context, group[0])
+          group[0].status = 'completed'
+          job.succeeded++
+          job.progress++
+          await this.store.saveProject(project)
+          continue
+        }
+        const columns = Math.ceil(group.length / 2)
+        const rows = Math.ceil(group.length / columns)
+        const directions = group
+          .map((item, index) => {
+            const sticker = plan.stickers.find((candidate) => candidate.id === item.id)
+            return `Cell ${index + 1} (row ${Math.floor(index / columns) + 1}, column ${(index % columns) + 1}): ${sticker.label}, ${sticker.prompt}`
+          })
+          .join('\n')
+        const prompt = `Draw one landscape sprite sheet with exactly ${columns} equal columns and ${rows} equal rows, ${group.length} characters in row-major order. Character: ${plan.character}. Style: ${plan.style}. Keep each individual pose centered and small enough to leave at least 15% whitespace on all 4 sides of its cell. Keep the rows and columns aligned over the entire canvas, including the canvas borders. Pure white background, no backdrop, shadows, visible grid lines, letters, numbers or watermark. Leave unused cells blank.\n${directions}\n${job.parameters.note}`
+        const source = await this.image(
+          context,
+          prompt,
+          `静态宫格 ${offset + 1}–${offset + group.length}`,
+          references,
+        )
+        const artwork = await prepareArtwork(source)
+        const cells = gridCells(artwork, group.length, columns)
+        const asset = await saveArtworkSource(this.store, project.id, 'sticker-sheet.png', artwork)
+        for (const [index, item] of group.entries()) {
+          controller.signal.throwIfAborted()
+          const cell = cells[index]
+          try {
+            const bytes = await cropArtwork(artwork.bytes, cell.crop)
+            await this.saveSticker(context, item, bytes, { asset, ...cell })
+            item.status = 'completed'
+            job.succeeded++
+          } catch (error) {
+            item.status = 'failed'
+            item.error = safeProviderError(error, context.settings)
+          }
+          job.progress++
+          await this.store.saveProject(project)
+        }
+      } catch (error) {
+        if (controller.signal.aborted) throw error
+        for (const item of group)
+          if (item.status !== 'completed') {
+            item.status = 'failed'
+            item.error = safeProviderError(error, context.settings)
+            job.progress++
+          }
+        await this.store.saveProject(project)
+      }
+    }
+  }
+}

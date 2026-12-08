@@ -1,0 +1,22 @@
+name: meme-forge
+
+services:
+  meme-forge:
+    image: ${MEME_FORGE_IMAGE:?Provide a Meme Forge image or download the versioned Compose file from Releases}
+    init: true
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:${MEME_FORGE_PORT:-8787}:8787'
+    environment:
+      MEME_FORGE_PUBLIC_ORIGIN: ${MEME_FORGE_PUBLIC_ORIGIN:-}
+      MEME_FORGE_AUTH_USERNAME: ${MEME_FORGE_AUTH_USERNAME:-}
+      MEME_FORGE_AUTH_PASSWORD: ${MEME_FORGE_AUTH_PASSWORD:-}
+      MEME_FORGE_TRUSTED_PROXY_IP: ${MEME_FORGE_TRUSTED_PROXY_IP:-}
+      MEME_FORGE_PROXY_AUTH: ${MEME_FORGE_PROXY_AUTH:-false}
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    volumes:
+      - meme-forge-data:/data
+
+volumes:
+  meme-forge-data:

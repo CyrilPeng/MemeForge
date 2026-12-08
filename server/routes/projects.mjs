@@ -1,0 +1,368 @@
+import express from 'express'
+import { randomUUID } from 'node:crypto'
+import sharp from 'sharp'
+import { z } from 'zod'
+import { reconcileVersions } from '../versions.mjs'
+import { readImageUpload } from '../sticker-assets.mjs'
+import {
+  animationSchema,
+  captionSettingsSchema,
+  imageUploadSchema,
+  planDraftSchema,
+  planSchema,
+  supportsPlanning,
+  wechatAppreciationIdsSchema,
+} from '../schemas.mjs'
+import { designStickerAnimations, planWithProvider, safeProviderError } from '../providers.mjs'
+import {
+  createProjectBackup,
+  importProjectBackup,
+  readProjectArchive,
+  PROJECT_BACKUP_LIMIT,
+  PROJECT_BACKUP_MANIFEST,
+} from '../project-backup.mjs'
+import { importStickerArchive } from '../project-import.mjs'
+
+const captionPreferencesBody = z.object({
+  stickerId: z
+    .string()
+    .regex(/^\d{2}$/u)
+    .optional(),
+  settings: captionSettingsSchema.nullable(),
+})
+
+export function registerProjects(app, context) {
+  const {
+    store,
+    runner,
+    quickGif,
+    webdav,
+    env,
+    authentication,
+    chatting,
+    editing,
+    ensureIdle,
+    editProject,
+    prepareArtworkPreview,
+    abortOnClose,
+    sendGifReview,
+  } = context
+  function projectSummaries({ trash = false } = {}) {
+    return store.listProjects({ trash }).map((project) => ({
+      id: project.id,
+      name: project.plan.name,
+      count: project.plan.count,
+      completed: project.plan.stickers.filter(
+        (item) => project.stickers[item.id]?.png && !project.stickers[item.id].stale,
+      ).length,
+      portrait: trash ? null : store.activePortrait(project)?.url || null,
+      isDemo: project.isDemo,
+      updatedAt: project.updatedAt,
+      trashedAt: project.trashedAt,
+      sync: webdav.projectStatus(project),
+    }))
+  }
+  app.get('/api/projects', (_request, response) => response.json(projectSummaries()))
+  app.get('/api/projects/trash', (_request, response) =>
+    response.json(projectSummaries({ trash: true })),
+  )
+  app.post('/api/projects', async (request, response) => {
+    const input = z
+      .object({
+        name: z.string().trim().max(20).optional(),
+        count: z.union([z.literal(8), z.literal(16), z.literal(24)]).default(16),
+        textMode: z.enum(['none', 'text-only']).default('none'),
+        wechatMode: z.boolean().default(false),
+        wechatAppreciationIds: wechatAppreciationIdsSchema.optional(),
+      })
+      .parse(request.body || {})
+    response.status(201).json(await store.createProject(input))
+  })
+  app.get('/api/projects/:id', (request, response) => {
+    const project = store.getProject(request.params.id)
+    response.json({ ...project, chatting: chatting.has(project.id) })
+  })
+  app.get('/api/projects/:id/progress', (request, response) => {
+    const project = store.getProject(request.params.id)
+    response.json({ revision: project.revision })
+  })
+  app.post(
+    '/api/project-backups',
+    express.raw({ type: 'application/zip', limit: PROJECT_BACKUP_LIMIT }),
+    async (request, response) => {
+      const signal = abortOnClose(response)
+      const entries = await readProjectArchive(request.body)
+      const restore = entries.has(PROJECT_BACKUP_MANIFEST)
+        ? importProjectBackup
+        : importStickerArchive
+      const project = await restore(store, entries, signal)
+      response.status(201).json(project)
+    },
+  )
+  app.get('/api/projects/:id/backup', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    await editProject(project, async () => {
+      const buffer = await createProjectBackup(store, project, abortOnClose(response))
+      response.attachment(project.plan.name + '.memeforge.zip').send(buffer)
+    })
+  })
+  app.put('/api/projects/:id/wechat-mode', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    const { enabled, appreciationIds } = z
+      .object({
+        enabled: z.boolean(),
+        appreciationIds: wechatAppreciationIdsSchema.optional(),
+      })
+      .parse(request.body)
+    await editProject(project, async () => {
+      const updated = {
+        ...project,
+        wechatMode: enabled,
+        wechatAppreciationIds: appreciationIds ?? project.wechatAppreciationIds,
+      }
+      await store.saveProject(updated)
+      Object.assign(project, updated)
+      response.json(project)
+    })
+  })
+  app.post('/api/projects/:id/copy', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    const { name } = z.object({ name: z.string().trim().min(1).max(20) }).parse(request.body)
+    response
+      .status(201)
+      .json(await editProject(project, () => store.createProject({ name, copyFrom: project })))
+  })
+  app.post('/api/projects/:id/trash', async (request, response) => {
+    const project = store.getProject(request.params.id, { includeTrash: true })
+    await editProject(project, () => store.setTrashed(project, true))
+    response.json({ ok: true })
+  })
+  app.post('/api/projects/:id/restore', async (request, response) => {
+    const project = store.getProject(request.params.id, { includeTrash: true })
+    await editProject(project, () => store.setTrashed(project, false))
+    response.json({ ok: true })
+  })
+  app.delete('/api/projects/:id', async (request, response) => {
+    const project = store.getProject(request.params.id, { includeTrash: true })
+    await editProject(project, () => store.purgeProject(project))
+    response.json({ ok: true })
+  })
+  app.put('/api/projects/:id/plan-draft', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    await editProject(project, async () => {
+      const { draft } = z.object({ draft: planDraftSchema.nullable() }).parse(request.body)
+      const currentId = project.planDraft?.id ?? 'none'
+      if (JSON.stringify(draft) === JSON.stringify(project.planDraft ?? null))
+        return response.json(project)
+      if (request.get('if-match') !== `"${currentId}"`)
+        return response.status(409).json({ error: '草稿已在另一页面更新。', project })
+      if (draft && (draft.revision > project.planRevision || draft.id === currentId))
+        return response.status(400).json({ error: '清单草稿的版本无效。' })
+      response.json(await store.savePlanDraft(project, draft))
+    })
+  })
+  app.put('/api/projects/:id/plan', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    await editProject(project, async () => {
+      const revision = request.get('if-match')
+      if (revision !== undefined && revision !== `"${project.planRevision}"`)
+        return response.status(409).json({ error: '清单已有更新，请选择要保留的版本。', project })
+      response.json(
+        await store.applyPlan(project, planSchema.parse(request.body), {
+          draftId: request.get('x-meme-forge-plan-draft'),
+        }),
+      )
+    })
+  })
+  app.post('/api/projects/:id/animation-designs', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    ensureIdle(project)
+    const ids = new Set(
+      z
+        .array(z.string().regex(/^\d{2}$/))
+        .min(1)
+        .max(24)
+        .parse(request.body?.ids),
+    )
+    const stickers = project.plan.stickers.filter(({ id }) => ids.has(id))
+    if (stickers.length !== ids.size)
+      return response.status(400).json({ error: '找不到要设计的表情。' })
+    const settings = structuredClone(store.settings)
+    if (!supportsPlanning(settings))
+      return response.status(400).json({ error: '自动设计需要在「模型连接」配置 LLM。' })
+    const signal = abortOnClose(response)
+    chatting.add(project.id)
+    try {
+      const ready = Object.fromEntries(
+        stickers.flatMap(({ id, animation }) => {
+          const design = animation ?? project.animationDrafts[id]
+          return design ? [[id, design]] : []
+        }),
+      )
+      const pending = stickers.filter(({ id }) => !ready[id])
+      const designs = await designStickerAnimations({
+        settings,
+        signal,
+        plan: project.plan,
+        stickers: pending,
+        onDrafts: async (drafts) => {
+          Object.assign(project.animationDrafts, drafts)
+          await store.saveProject(project)
+        },
+        onUsage: async (record) => {
+          project.usage.unshift({ ...record, id: randomUUID() })
+          await store.saveProject(project)
+        },
+      })
+      if (!signal.aborted) response.json({ ...ready, ...designs })
+    } finally {
+      chatting.delete(project.id)
+    }
+  })
+  app.put('/api/projects/:id/animation-designs', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    ensureIdle(project)
+    const designs = z.record(z.string().regex(/^\d{2}$/), animationSchema).parse(request.body)
+    const ids = new Set(project.plan.stickers.map(({ id }) => id))
+    if (Object.keys(designs).some((id) => !ids.has(id)))
+      return response.status(400).json({ error: '找不到要设计的表情。' })
+    const plan = {
+      ...project.plan,
+      stickers: project.plan.stickers.map((item) =>
+        designs[item.id] ? { ...item, animation: designs[item.id] } : item,
+      ),
+    }
+    response.json(await editProject(project, () => store.applyPlan(project, plan)))
+  })
+  app.post('/api/projects/:id/chat', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    ensureIdle(project)
+    const { message } = z
+      .object({ message: z.string().trim().min(1).max(3000) })
+      .parse(request.body)
+    const settings = structuredClone(store.settings)
+    if (!supportsPlanning(settings))
+      return response.status(400).json({ error: '请在「模型连接」配置 LLM 后开始规划。' })
+    chatting.add(project.id)
+    const history = project.messages.map((item) => ({ ...item }))
+    project.messages.push({
+      id: randomUUID(),
+      role: 'user',
+      content: message,
+      createdAt: new Date().toISOString(),
+    })
+    await store.saveProject(project)
+    const controller = new AbortController()
+    const onClose = () => {
+      if (!response.writableEnded) controller.abort()
+    }
+    response.on('close', onClose)
+    try {
+      const references = []
+      for (const asset of project.references)
+        references.push({ bytes: await store.readAsset(project.id, asset) })
+      const result = await planWithProvider({
+        settings,
+        project: { ...project, messages: history },
+        message,
+        references,
+        signal: controller.signal,
+        onUsage: async (record) => {
+          project.usage.unshift({ ...record, id: randomUUID() })
+          await store.saveProject(project)
+        },
+      })
+      project.messages.push({
+        id: randomUUID(),
+        role: 'assistant',
+        content: result.reply,
+        proposal: result.plan,
+        warning: result.warning,
+        createdAt: new Date().toISOString(),
+      })
+      await store.saveProject(project)
+      response.json(project)
+    } catch (error) {
+      project.messages.push({
+        id: randomUUID(),
+        role: 'assistant',
+        content: `规划未完成：${safeProviderError(error, settings)}`,
+        error: true,
+        createdAt: new Date().toISOString(),
+      })
+      await store.saveProject(project)
+      if (!controller.signal.aborted)
+        response.status(502).json({ error: safeProviderError(error, settings), project })
+    } finally {
+      chatting.delete(project.id)
+      response.off('close', onClose)
+    }
+  })
+  app.post('/api/projects/:id/lock', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    ensureIdle(project)
+    const { portraitId, locked } = z
+      .object({ portraitId: z.string().optional(), locked: z.boolean().default(true) })
+      .parse(request.body)
+    const selected =
+      portraitId || (locked && project.candidatePortraitId) || project.selectedPortraitId
+    if (!project.portraits.some((asset) => asset.id === selected))
+      return response.status(400).json({ error: '请先生成角色定妆图。' })
+    if (locked) {
+      project.selectedPortraitId = selected
+      project.candidatePortraitId = null
+      reconcileVersions(project)
+    } else if (selected !== project.selectedPortraitId) {
+      return response.status(400).json({ error: '只能解除当前使用中的定妆。' })
+    }
+    project.characterLocked = locked
+    await store.saveProject(project)
+    response.json(project)
+  })
+  app.post('/api/projects/:id/references', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    ensureIdle(project)
+    const { dataUrl } = z.object({ dataUrl: imageUploadSchema }).parse(request.body)
+    await editProject(project, async () => {
+      if (project.references.length >= 3)
+        throw Object.assign(new Error('最多上传 3 张参考图。'), { status: 400 })
+      const { bytes } = await readImageUpload(dataUrl)
+      const normalized = await sharp(bytes, { limitInputPixels: 30_000_000 })
+        .rotate()
+        .resize(1024, 1024, { fit: 'inside', withoutEnlargement: true })
+        .png()
+        .toBuffer()
+      project.references.push(await store.asset(project.id, 'reference.png', normalized))
+      await store.saveProject(project)
+      response.json(project)
+    })
+  })
+  app.delete('/api/projects/:id/references/:assetId', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    ensureIdle(project)
+    project.references = project.references.filter((asset) => asset.id !== request.params.assetId)
+    await store.saveProject(project)
+    response.json(project)
+  })
+  app.put('/api/projects/:id/captions', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    const { stickerId, settings } = captionPreferencesBody.parse(request.body)
+    if (stickerId && !project.plan.stickers.some(({ id }) => id === stickerId))
+      throw Object.assign(new Error('找不到这张表情。'), { status: 404 })
+    response.json(
+      await editProject(project, async () => {
+        const captions = structuredClone(project.captions ?? {})
+        if (stickerId) {
+          captions.stickers ??= {}
+          if (settings) captions.stickers[stickerId] = settings
+          else delete captions.stickers[stickerId]
+        } else if (settings) captions.default = settings
+        else delete captions.default
+        const updated = { ...project, captions }
+        await store.saveProject(updated)
+        Object.assign(project, updated)
+        return project
+      }),
+    )
+  })
+}
