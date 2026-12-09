@@ -11,7 +11,7 @@ import {
 import { stickerDownloadName } from '../../shared/sticker-download.mjs'
 import { captionQuery, imageUploadSchema, stickerRepairSchema } from '../schemas.mjs'
 import { safeProviderError } from '../providers.mjs'
-import { WECHAT_STICKER_LIMIT } from '../export.mjs'
+import { exportProject, WECHAT_STICKER_LIMIT } from '../export.mjs'
 import { renderGifArtwork, renderStickerDownload } from '../captions.mjs'
 
 const downloadQuery = z.object({
@@ -87,6 +87,14 @@ export function registerStickers(app, context) {
         const saved = project.stickers[item.id]?.repairSource
         if (!saved || saved.asset.id !== repair.sourceId || !matchesSticker(project, item, saved))
           return response.status(409).json({ error: '原图已更新，请重新打开这张表情再裁切。' })
+        const current = project.stickers[item.id]
+        const applied = current.png?.repairSource
+        if (
+          !current.stale &&
+          applied?.asset.id === saved.asset.id &&
+          ['left', 'top', 'width', 'height'].every((key) => applied.crop[key] === repair.crop[key])
+        )
+          return response.json(project)
         source = saved.asset
         crop = repair.crop
         bytes = await cropArtwork(await store.readAsset(project.id, source), crop)
@@ -139,6 +147,7 @@ export function registerStickers(app, context) {
           inspection,
           frames: inspection.frames,
           bakedCaption: false,
+          fixedCaption: previous.fixedCaption,
           sourcePngId: previous.sourcePngId,
           animationSignature: previous.animationSignature,
         }
@@ -155,7 +164,7 @@ export function registerStickers(app, context) {
     )
   })
   app.get('/api/projects/:id/stickers/:stickerId/download', async (request, response) => {
-    const project = structuredClone(store.getProject(request.params.id))
+    const project = await exportProject(store, request.params.id, request.query.revision)
     const { format, preview, still, compression } = downloadQuery.parse(request.query)
     const item = project.plan.stickers.find(({ id }) => id === request.params.stickerId)
     const state = item && project.stickers[item.id]

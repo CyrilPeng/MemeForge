@@ -114,3 +114,99 @@ test('单张动图底图检查点跨服务重启保留，重试直接绘制分�
   assert.notDeepEqual(await first.arrayBuffer(), await last.arrayBuffer())
   assert.equal((await fetch(restartedBase + completed.resultUrl + '/frames?frame=9')).status, 404)
 })
+
+test('新任务失败或取消、窗口重开和进程重启均可取回上次 GIF', async (t) => {
+  const { base, request, store } = await fixture(t)
+  const png = await sharp(Buffer.from(dogSvg())).png().toBuffer()
+  const options = {
+    dataUrl: 'data:image/png;base64,' + png.toString('base64'),
+    gifMode: 'motion',
+    frames: 4,
+  }
+  await request('/quick-gif/jobs', 'POST', options, 202)
+  const a = await waitForJob(request, 'completed')
+  const original = Buffer.from(await (await fetch(base + a.resultUrl)).arrayBuffer())
+  assert.ok(original.length > 0)
+  const blank = await sharp({
+    create: { width: 240, height: 240, channels: 4, background: 'white' },
+  })
+    .png()
+    .toBuffer()
+  await request(
+    '/quick-gif/jobs',
+    'POST',
+    { ...options, dataUrl: 'data:image/png;base64,' + blank.toString('base64') },
+    202,
+  )
+  const failed = await waitForJob(request, 'failed')
+  assert.equal(failed.lastSuccessfulUrl, a.resultUrl)
+  const restarted = await createApp({ dataDirectory: store.directory, env: {} })
+  const restartedBase = await listen(t, restarted.app)
+  assert.deepEqual(
+    Buffer.from(await (await fetch(restartedBase + a.resultUrl)).arrayBuffer()),
+    original,
+  )
+  const gate = Promise.withResolvers()
+  t.after(() => gate.resolve())
+  const mock = await listen(t, async (req, res) => {
+    await readBody(req)
+    await gate.promise
+    json(res, { error: 'cancelled' }, 503)
+  })
+  await request('/settings', 'PUT', { image: { baseUrl: mock } })
+  const running = await request(
+    '/quick-gif/jobs',
+    'POST',
+    { ...options, gifMode: 'ai', frames: 16 },
+    202,
+  )
+  try {
+    await request('/quick-gif/jobs/' + running.id + '/cancel', 'POST')
+    const cancelled = await waitForJob(request, 'cancelled')
+    assert.deepEqual(cancelled.retryEstimate, { imageCalls: 16, planningCalls: 0 })
+    assert.equal(cancelled.frames, 16)
+    assert.equal(cancelled.lastSuccessfulUrl, a.resultUrl)
+    assert.deepEqual(Buffer.from(await (await fetch(base + a.resultUrl)).arrayBuffer()), original)
+  } finally {
+    gate.resolve()
+  }
+  await request('/quick-gif/jobs', 'POST', options, 202)
+  const replacement = await waitForJob(request, 'completed')
+  assert.notEqual(replacement.id, a.id)
+  assert.equal((await fetch(base + a.resultUrl)).status, 404)
+})
+
+test('独立逐帧末帧失败：重试显示原任务的十六次请求，并与真实请求数一致', async (t) => {
+  const { request } = await fixture(t)
+  const png = await sharp(Buffer.from(dogSvg())).png().toBuffer()
+  let edits = 0
+  const gateway = await listen(t, async (req, res) => {
+    await readBody(req)
+    assert.equal(req.url, '/images/edits')
+    if (++edits === 16) json(res, { error: { message: '最后一帧测试故障' } }, 503)
+    else json(res, { data: [{ b64_json: png.toString('base64') }] })
+  })
+  await request('/settings', 'PUT', { image: { baseUrl: gateway, supportsEdits: true } })
+  const started = await request(
+    '/quick-gif/jobs',
+    'POST',
+    {
+      gifMode: 'ai',
+      frames: 16,
+      prompt: '抬起左爪',
+      dataUrl: 'data:image/png;base64,' + png.toString('base64'),
+    },
+    202,
+  )
+  const failed = await waitForJob(request, 'failed')
+  assert.equal(edits, 16)
+  assert.match(failed.error, /最后一帧测试故障/)
+  assert.deepEqual(
+    [failed.gifMode, failed.frames, failed.retryEstimate],
+    ['ai', 16, { imageCalls: 16, planningCalls: 0 }],
+  )
+  await request('/quick-gif/jobs/' + started.id + '/retry', 'POST', {}, 202)
+  const recovered = await waitForJob(request, 'completed')
+  assert.equal(recovered.id, started.id)
+  assert.equal(edits - 16, failed.retryEstimate.imageCalls)
+})

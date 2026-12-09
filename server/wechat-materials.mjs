@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { composeMaterial } from './images.mjs'
+import { wechatThemeLines } from './specs.mjs'
 
 const DIRECTIONS = {
   banner:
@@ -31,20 +32,9 @@ export function wechatMaterialReference(project, plan, id) {
 export function wechatMaterialPrompt(plan, spec, note, reference) {
   const appreciation = !spec.wechat.required
   const compact = spec.id === 'cover' || spec.id === 'icon'
-  const actions = plan.stickers
-    .slice(0, 6)
-    .map(({ label, prompt }) => `${label}: ${prompt.slice(0, 150)}`)
-    .join(' / ')
   return [
     DIRECTIONS[spec.id],
-    `Album theme to show visually: ${plan.name}. ${plan.introduction}`,
-    `Character identity: ${plan.character}. Style: ${plan.style}. Keep the reference character recognizable and give this album its own composition and expression.`,
-    compact
-      ? `Album sticker labels for theme and expression: ${plan.stickers
-          .slice(0, 6)
-          .map(({ label }) => label)
-          .join(' / ')}`
-      : `Album sticker actions and visual cues: ${actions}`,
+    ...wechatThemeLines(plan, compact),
     reference &&
       (compact
         ? `Use the first reference for identity and pose. The second reference is from “${reference.label}” and supplies the palette and drawing texture. Leave out its scenery, objects, decorations, and motion symbols.`

@@ -446,6 +446,7 @@ export function MaterialsPanel({
 }
 
 export function LibraryView({
+  unavailable,
   projects,
   trash,
   imageConfigured,
@@ -459,6 +460,7 @@ export function LibraryView({
   onWebdav,
   onManage,
 }: {
+  unavailable: string[]
   projects: ProjectSummary[]
   trash: ProjectSummary[]
   imageConfigured: boolean
@@ -501,6 +503,22 @@ export function LibraryView({
           )}
         </div>
       </div>
+      {unavailable.length > 0 && (
+        <section className="error-box" role="status">
+          <strong>有 {unavailable.length} 份作品的清单待恢复，其他作品可继续使用。</strong>
+          <p>
+            原始文件及索引已保留。可从工程备份恢复为新作品，或修复对应作品文件夹内的清单后重启。
+          </p>
+          <ul>
+            {unavailable.map((id) => (
+              <li key={id}>{id}</li>
+            ))}
+          </ul>
+          <button className="button secondary" onClick={onImport} disabled={busy}>
+            从备份恢复为新作品
+          </button>
+        </section>
+      )}
       <div className="library-toolbar">
         <div className="segmented" role="group" aria-label="作品分类">
           <button

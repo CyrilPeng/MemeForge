@@ -169,7 +169,8 @@ export async function renderGifArtwork(store, project, stickerId, asset, layout)
 }
 
 export async function renderStickerDownload(store, project, item, asset, format, overrides) {
-  if (project.plan.textMode === 'text-only') return store.readAsset(project.id, asset)
+  if (asset.fixedCaption || project.plan.textMode === 'text-only')
+    return store.readAsset(project.id, asset)
   const settings = { ...captionSettings(project, item.id), ...overrides }
   const caption = settings.enabled && (item.caption.trim() || item.label)
   const layout = caption && captionLayout(await captionLayer(caption, settings), settings)

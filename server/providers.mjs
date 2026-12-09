@@ -1,5 +1,5 @@
 import { fetch as httpFetch, ProxyAgent, FormData } from 'undici'
-import { isLoopbackUrl } from '../shared/loopback.mjs'
+import { isLoopbackUrl, sameServiceOrigin } from '../shared/loopback.mjs'
 import { PLANNER_INSTRUCTIONS, parsePlannerOutput } from './planner.mjs'
 import { animationSchema } from './schemas.mjs'
 
@@ -91,6 +91,8 @@ async function requestJson(
   try {
     response = await httpFetch(url, {
       ...networkOptions(url, settings, signal),
+      // Never replay model payloads or custom authentication headers at a redirected URL.
+      redirect: 'error',
       method,
       headers: {
         ...auth,
@@ -506,9 +508,14 @@ export async function generateNativeGif({
     width: 240,
     height: 240,
   }
+  const sameOrigin = sameServiceOrigin(settings.image.baseUrl, settings.gif.endpoint)
+  if (!sameOrigin && !isLoopbackUrl(settings.gif.endpoint))
+    throw Object.assign(new Error('原生 GIF 接口须与生图服务同源，或使用免密钥的本机地址。'), {
+      status: 400,
+    })
   const result = await requestJson(settings.gif.endpoint, {
     settings,
-    provider: settings.image,
+    provider: sameOrigin ? settings.image : { ...settings.image, apiKey: '' },
     body,
     signal,
     kind: 'gif',

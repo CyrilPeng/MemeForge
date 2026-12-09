@@ -50,7 +50,7 @@ export async function fileBlob(url: string, signal?: AbortSignal) {
   const response = await fetch(url, { signal })
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
-    throw new Error(data.error || '读取导出文件失败，请重试。')
+    throw new ApiError(data.error || '读取导出文件失败，请重试。', response.status, data)
   }
   return response.blob()
 }
@@ -83,8 +83,10 @@ export function stickerDownloadUrl(
   stickerId: string,
   format: 'gif' | 'png',
   captions?: CaptionSettings,
+  revision?: number,
 ) {
   const query = new URLSearchParams({ format })
+  if (revision !== undefined) query.set('revision', String(revision))
   addCaptionQuery(query, captions)
   return `/api/projects/${projectId}/stickers/${stickerId}/download?${query}`
 }

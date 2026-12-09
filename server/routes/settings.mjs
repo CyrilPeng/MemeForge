@@ -2,72 +2,45 @@ import { checkImage, normalizePortrait, normalizeSticker } from '../images.mjs'
 import { listCaptionFonts } from '../fonts.mjs'
 import { defaultPlan, MATERIAL_SPECS } from '../specs.mjs'
 import { dogSvg } from '../../shared/sticker-illustration.mjs'
-import { sameServiceOrigin } from '../../shared/loopback.mjs'
-import { captionSchema, publicSettings, settingsSchema } from '../schemas.mjs'
+import { acceptsReferenceImages } from '../../shared/image-capabilities.mjs'
+import { captionSchema } from '../schemas.mjs'
+import {
+  feedbackRedactor,
+  mergeSettings,
+  SettingsConflict,
+  settingsSnapshot,
+} from '../settings-update.mjs'
 import { generateImage, planWithProvider, probeProvider } from '../providers.mjs'
 import manifest from '../../package.json' with { type: 'json' }
 
-function mergeSettings(current, input, clearKeys = []) {
-  const merged = {
-    ...current,
-    ...input,
-    chat: { ...current.chat, ...input.chat },
-    image: { ...current.image, ...input.image },
-    gif: { ...current.gif, ...input.gif },
-  }
-  for (const kind of ['chat', 'image']) {
-    if (!input[kind]?.apiKey?.trim()) {
-      // Reuse a saved key only when the request still goes to the same service.
-      merged[kind].apiKey = sameServiceOrigin(current[kind].baseUrl, merged[kind].baseUrl)
-        ? current[kind].apiKey
-        : ''
-    }
-    if (clearKeys.includes(kind)) merged[kind].apiKey = ''
-    delete merged[kind].hasApiKey
-  }
-  return settingsSchema.parse(merged)
-}
-
 export function registerSettings(app, context) {
-  const {
-    store,
-    runner,
-    quickGif,
-    webdav,
-    env,
-    authentication,
-    chatting,
-    editing,
-    ensureIdle,
-    editProject,
-    prepareArtworkPreview,
-    abortOnClose,
-    sendGifReview,
-  } = context
+  const { store, env, abortOnClose } = context
+  function prepareTrial(request, response, next) {
+    const { kind } = request.params
+    if (kind !== 'chat' && kind !== 'image')
+      return response.status(400).json({ error: '模型类型无效' })
+    const settings = mergeSettings(store.settings, store.settingsClock, request.body, kind)
+    response.locals.settings = settings
+    response.locals.redact = feedbackRedactor(store.settings, settings)
+    next()
+  }
   app.get('/api/health', (_request, response) =>
     response.json({ ok: true, version: env.MEME_FORGE_VERSION || manifest.version }),
   )
   app.get('/api/fonts', async (_request, response) => response.json(await listCaptionFonts()))
-  app.get('/api/settings', (_request, response) => response.json(publicSettings(store.settings)))
+  app.get('/api/settings', (_request, response) => response.json(settingsSnapshot(store)))
   app.put('/api/settings', async (request, response) => {
-    const { clearKeys = [], ...input } = request.body
-    const settings = mergeSettings(store.settings, input, clearKeys)
-    await store.saveSettings(settings)
-    response.json(publicSettings(settings))
+    await store.saveSettings((current, clock) => mergeSettings(current, clock, request.body))
+    response.json(settingsSnapshot(store))
   })
-  app.post('/api/settings/test/:kind', async (request, response) => {
-    if (!['chat', 'image'].includes(request.params.kind))
-      return response.status(400).json({ error: '模型类型无效' })
-    const { clearKeys = [], ...input } = request.body || {}
-    const settings = mergeSettings(store.settings, input, clearKeys)
-    response.json(await probeProvider(settings, request.params.kind))
+  app.post('/api/settings/test/:kind', prepareTrial, async (request, response) => {
+    const { settings, redact } = response.locals
+    response.json(redact(await probeProvider(settings, request.params.kind)))
   })
-  app.post('/api/settings/smoke/:kind', async (request, response) => {
+  app.post('/api/settings/smoke/:kind', prepareTrial, async (request, response) => {
     const { kind } = request.params
-    if (kind !== 'chat' && kind !== 'image')
-      return response.status(400).json({ error: '模型类型无效' })
-    const { clearKeys = [], withReference = true, ...input } = request.body || {}
-    const settings = mergeSettings(store.settings, input, clearKeys)
+    const { withReference = true } = request.body || {}
+    const { settings, redact } = response.locals
     const signal = abortOnClose(response)
     if (kind === 'chat') {
       const result = await planWithProvider({
@@ -80,12 +53,12 @@ export function registerSettings(app, context) {
       if (!result.plan)
         return response
           .status(422)
-          .json({ error: result.warning || '模型响应了，但没有生成可应用的方案。' })
-      return response.json({ kind, model: settings.chat.model, plan: result.plan })
+          .json({ error: redact(result.warning) || '模型响应了，但没有生成可应用的方案。' })
+      return response.json({ kind, model: redact(settings.chat.model), plan: redact(result.plan) })
     }
     const references = []
     if (withReference) {
-      if (settings.image.protocol === 'images' && !settings.image.supportsEdits)
+      if (!acceptsReferenceImages(settings.image))
         return response
           .status(400)
           .json({ error: '当前配置禁用了参考图编辑。可开启编辑，或改用文生图试跑。' })
@@ -105,11 +78,25 @@ export function registerSettings(app, context) {
     const inspection = await checkImage(png, 240, 240)
     response.json({
       kind,
-      model: settings.image.model,
+      model: redact(settings.image.model),
       withReference: Boolean(withReference),
       inspection,
       preview: 'data:image/png;base64,' + png.toString('base64'),
     })
+  })
+  app.use('/api/settings', (error, _request, response, next) => {
+    if (error instanceof SettingsConflict)
+      return response.status(409).json({
+        error: error.message,
+        fields: error.fields,
+        changed: error.changed,
+        settings: error.settings,
+      })
+    if (response.locals.redact)
+      return response
+        .status(error.status || 502)
+        .json({ error: response.locals.redact(error.message) })
+    next(error)
   })
   app.get('/api/material-specs', (_request, response) => response.json(MATERIAL_SPECS))
   app.post('/api/text-sticker-preview', async (request, response) => {

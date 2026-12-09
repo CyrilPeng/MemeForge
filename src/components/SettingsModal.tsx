@@ -12,9 +12,33 @@ import {
   Zap,
 } from 'lucide-react'
 import Modal from './Modal'
-import { api, put } from '../api'
+import { api, ApiError } from '../api'
 import type { Settings, SmokeResult } from '../types'
 import { isLoopbackUrl, sameServiceOrigin } from '../../shared/loopback.mjs'
+import {
+  draftConflict,
+  rebaseSettings,
+  serviceOrigin,
+  settingLabels,
+  settingValue,
+  settingsRequest,
+  settingsUpdate,
+  type SettingsConflict,
+} from '../../shared/settings-edit.mjs'
+
+function latestValue(settings: Settings, path: string) {
+  if (path === 'proxyUrl') return settings.hasProxyUrl ? '已配置（地址隐藏）' : '未配置'
+  if (path === 'chat.apiKey' || path === 'image.apiKey')
+    return settings[path === 'chat.apiKey' ? 'chat' : 'image'].hasApiKey
+      ? '已保存（密钥隐藏）'
+      : '未保存'
+  const value = settingValue(settings, path)
+  if (path.endsWith('.extraBody')) return '附加参数已更新'
+  if (path.endsWith('.baseUrl') || path === 'gif.endpoint')
+    return serviceOrigin(String(value)) || '未配置'
+  if (typeof value === 'boolean') return value ? '已开启' : '已关闭'
+  return String(value || '未填写')
+}
 
 export default function SettingsModal({
   settings,
@@ -25,9 +49,15 @@ export default function SettingsModal({
   onSaved: (settings: Settings) => void
   onClose: () => void
 }) {
+  const [baseline, setBaseline] = useState(settings)
   const [draft, setDraft] = useState<Settings>(() => structuredClone(settings))
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [conflict, setConflict] = useState<SettingsConflict | null>(null)
+  const conflictBox = useRef<HTMLDivElement>(null)
+  const saveButton = useRef<HTMLButtonElement>(null)
+  const locked = Boolean(busy || conflict)
   const [testResults, setTestResults] = useState<Record<string, string>>({})
   const [clearKeys, setClearKeys] = useState<string[]>([])
   const [smokeResults, setSmokeResults] = useState<Partial<Record<'chat' | 'image', SmokeResult>>>(
@@ -35,28 +65,75 @@ export default function SettingsModal({
   )
   const pending = useRef<AbortController>(null)
   useEffect(() => () => pending.current?.abort(), [])
+  useEffect(() => {
+    if (conflict) conflictBox.current?.focus()
+  }, [conflict])
+  function fieldProps(path: string) {
+    const conflicted = conflict?.fields.includes(path)
+    return {
+      disabled: locked,
+      'aria-invalid': conflicted || undefined,
+      'aria-describedby': conflicted ? 'conflict-' + path : undefined,
+    }
+  }
+  function resetResults() {
+    setTestResults({})
+    setSmokeResults({})
+  }
+  function handleConflict(failure: unknown) {
+    if (!(failure instanceof ApiError) || failure.status !== 409) return false
+    const { settings: latest, fields, changed } = failure.data
+    if (!latest || !Array.isArray(fields) || !Array.isArray(changed)) return false
+    setConflict(
+      draftConflict(baseline, draft, clearKeys, { settings: latest as Settings, fields, changed }),
+    )
+    resetResults()
+    setNotice('')
+    return true
+  }
+  function resolveConflict(keepMine: boolean) {
+    if (!conflict) return
+    const next = rebaseSettings(baseline, draft, clearKeys, conflict, keepMine)
+    setBaseline(conflict.settings)
+    setDraft(next.draft)
+    setClearKeys(next.clears)
+    setConflict(null)
+    requestAnimationFrame(() => saveButton.current?.focus())
+    setNotice(
+      next.reenterKey
+        ? '服务地址已变化，原地址的密钥操作已撤销。请核对新地址并重新输入密钥，再保存或试跑。'
+        : '已合并设置，其他未保存的修改已保留。请核对后再次保存或试跑。',
+    )
+  }
   const change = (kind: 'chat' | 'image', field: string, value: string | boolean) => {
     setTestResults((current) => ({ ...current, [kind]: '' }))
     setSmokeResults((current) => ({ ...current, [kind]: undefined }))
-    setDraft((current) => ({ ...current, [kind]: { ...current[kind], [field]: value } }))
+    const moved = field === 'baseUrl' && !sameServiceOrigin(draft[kind].baseUrl, String(value))
+    if (moved || field === 'apiKey')
+      setClearKeys((current) => current.filter((item) => item !== kind))
+    if (moved && draft[kind].apiKey) setNotice('服务地址已变化，请为新地址重新输入密钥。')
+    setDraft((current) => ({
+      ...current,
+      [kind]: { ...current[kind], ...(moved ? { apiKey: '' } : {}), [field]: value },
+    }))
+  }
+  function toggleClear(target: 'chat' | 'image' | 'proxy', checked: boolean) {
+    if (target === 'proxy') setDraft((value) => ({ ...value, proxyUrl: '' }))
+    else setDraft((value) => ({ ...value, [target]: { ...value[target], apiKey: '' } }))
+    setClearKeys((value) => value.filter((item) => item !== target).concat(checked ? [target] : []))
+    resetResults()
   }
   function changeProtocol(kind: 'chat' | 'image', protocol: string) {
     change(kind, 'protocol', protocol)
     if (kind !== 'chat') return
     const openai = 'https://api.openai.com/v1'
     const anthropic = 'https://api.anthropic.com/v1'
-    if (protocol === 'anthropic' && draft.chat.baseUrl === openai)
-      setDraft((value) => ({
-        ...value,
-        chat: {
-          ...value.chat,
-          baseUrl: anthropic,
-          apiKey: '',
-          model: value.chat.model === 'gpt-4.1' ? '' : value.chat.model,
-        },
-      }))
+    if (protocol === 'anthropic' && draft.chat.baseUrl === openai) {
+      change(kind, 'baseUrl', anthropic)
+      if (draft.chat.model === 'gpt-4.1') change(kind, 'model', '')
+    }
     if (protocol !== 'anthropic' && draft.chat.baseUrl === anthropic)
-      setDraft((value) => ({ ...value, chat: { ...value.chat, baseUrl: openai, apiKey: '' } }))
+      change(kind, 'baseUrl', openai)
   }
   async function test(kind: 'chat' | 'image', mode: 'test' | 'smoke', withReference = false) {
     const controller = new AbortController()
@@ -67,14 +144,15 @@ export default function SettingsModal({
         : kind + '-' + mode,
     )
     setError('')
+    setNotice('')
     setTestResults((current) => ({ ...current, [kind]: '' }))
     if (mode === 'smoke') setSmokeResults((current) => ({ ...current, [kind]: undefined }))
     try {
-      const result = await api<SmokeResult | { message: string }>(`/settings/${mode}/${kind}`, {
-        method: 'POST',
-        body: JSON.stringify({ ...draft, clearKeys, withReference }),
-        signal: controller.signal,
-      })
+      const body = { ...settingsUpdate(baseline, draft, clearKeys, kind), withReference }
+      const result = await api<SmokeResult | { message: string }>(
+        `/settings/${mode}/${kind}`,
+        settingsRequest('POST', body, controller.signal),
+      )
       if ('message' in result) setTestResults((current) => ({ ...current, [kind]: result.message }))
       else setSmokeResults((current) => ({ ...current, [kind]: result }))
     } catch (failure) {
@@ -82,6 +160,7 @@ export default function SettingsModal({
         setTestResults((current) => ({ ...current, [kind]: '已取消试跑。' }))
         return
       }
+      if (handleConflict(failure)) return
       setTestResults((current) => ({
         ...current,
         [kind]: (failure as Error).message,
@@ -91,13 +170,23 @@ export default function SettingsModal({
     }
   }
   async function save() {
+    const controller = new AbortController()
+    pending.current = controller
     setBusy('save')
     setError('')
+    setNotice('')
     try {
-      onSaved(await put<Settings>('/settings', { ...draft, clearKeys }))
+      const body = settingsUpdate(baseline, draft, clearKeys)
+      const saved = await api<Settings>(
+        '/settings',
+        settingsRequest('PUT', body, controller.signal),
+      )
+      if (controller.signal.aborted) return
+      onSaved(saved)
       onClose()
     } catch (failure) {
-      setError((failure as Error).message)
+      if (!controller.signal.aborted && !handleConflict(failure))
+        setError((failure as Error).message)
     } finally {
       setBusy('')
     }
@@ -110,7 +199,8 @@ export default function SettingsModal({
       <div className="provider-grid">
         {(['chat', 'image'] as const).map((kind) => {
           const savedKey =
-            draft[kind].hasApiKey && sameServiceOrigin(draft[kind].baseUrl, settings[kind].baseUrl)
+            baseline[kind].hasApiKey &&
+            sameServiceOrigin(draft[kind].baseUrl, baseline[kind].baseUrl)
           const result = smokeResults[kind]
           return (
             <section className="provider-card" key={kind}>
@@ -133,7 +223,7 @@ export default function SettingsModal({
                 基础地址
                 <input
                   type="url"
-                  disabled={Boolean(busy)}
+                  {...fieldProps(kind + '.baseUrl')}
                   value={draft[kind].baseUrl}
                   onChange={(event) => change(kind, 'baseUrl', event.target.value)}
                   placeholder="https://你的服务/v1"
@@ -144,13 +234,10 @@ export default function SettingsModal({
                 <div className="key-input">
                   <input
                     type="password"
-                    disabled={Boolean(busy)}
+                    {...fieldProps(kind + '.apiKey')}
                     autoComplete="off"
                     value={draft[kind].apiKey || ''}
-                    onChange={(event) => {
-                      change(kind, 'apiKey', event.target.value)
-                      setClearKeys((current) => current.filter((item) => item !== kind))
-                    }}
+                    onChange={(event) => change(kind, 'apiKey', event.target.value)}
                     placeholder={
                       savedKey && !clearKeys.includes(kind)
                         ? '已保存，留空保持原密钥'
@@ -159,7 +246,7 @@ export default function SettingsModal({
                           : '填写你的 API Key'
                     }
                   />
-                  {savedKey && !clearKeys.includes(kind) && (
+                  {savedKey && !clearKeys.includes(kind) && !draft[kind].apiKey && (
                     <span>
                       <ShieldCheck aria-hidden="true" size={15} />
                       已保存
@@ -167,19 +254,16 @@ export default function SettingsModal({
                   )}
                 </div>
               </label>
+              {baseline[kind].hasApiKey && !savedKey && (
+                <p className="field-note">已更换服务源，旧密钥不会带到新地址。</p>
+              )}
               {savedKey && (
                 <label className="checkbox-label mini">
                   <input
                     type="checkbox"
-                    disabled={Boolean(busy)}
+                    {...fieldProps(kind + '.apiKey')}
                     checked={clearKeys.includes(kind)}
-                    onChange={(event) =>
-                      setClearKeys((current) =>
-                        event.target.checked
-                          ? [...current, kind]
-                          : current.filter((item) => item !== kind),
-                      )
-                    }
+                    onChange={(event) => toggleClear(kind, event.target.checked)}
                   />
                   清除已保存的密钥
                 </label>
@@ -187,7 +271,7 @@ export default function SettingsModal({
               <label className="field">
                 模型名称
                 <input
-                  disabled={Boolean(busy)}
+                  {...fieldProps(kind + '.model')}
                   value={draft[kind].model}
                   onChange={(event) => change(kind, 'model', event.target.value)}
                   placeholder={kind === 'chat' ? 'gpt-4.1' : 'gpt-image-1'}
@@ -196,7 +280,7 @@ export default function SettingsModal({
               <label className="field">
                 接口协议
                 <select
-                  disabled={Boolean(busy)}
+                  {...fieldProps(kind + '.protocol')}
                   value={draft[kind].protocol}
                   onChange={(event) => changeProtocol(kind, event.target.value)}
                 >
@@ -220,7 +304,7 @@ export default function SettingsModal({
               <div className="provider-actions">
                 <button
                   className="button secondary"
-                  disabled={Boolean(busy)}
+                  disabled={locked}
                   onClick={() => void test(kind, 'test')}
                 >
                   {busy === kind + '-test' ? (
@@ -232,7 +316,7 @@ export default function SettingsModal({
                 </button>
                 <button
                   className="button secondary"
-                  disabled={Boolean(busy)}
+                  disabled={locked}
                   onClick={() => void test(kind, 'smoke')}
                 >
                   {busy === (kind === 'chat' ? 'chat-smoke' : 'image-smoke-generate') ? (
@@ -246,8 +330,7 @@ export default function SettingsModal({
                   <button
                     className="button secondary"
                     disabled={
-                      Boolean(busy) ||
-                      (draft.image.protocol === 'images' && !draft.image.supportsEdits)
+                      locked || (draft.image.protocol === 'images' && !draft.image.supportsEdits)
                     }
                     onClick={() => void test('image', 'smoke', true)}
                   >
@@ -318,30 +401,56 @@ export default function SettingsModal({
             <label className="field">
               代理地址
               <input
-                type="url"
+                {...fieldProps('proxyUrl')}
+                type="password"
+                autoComplete="off"
                 value={draft.proxyUrl}
-                onChange={(event) => setDraft({ ...draft, proxyUrl: event.target.value })}
-                placeholder="http://127.0.0.1:7897"
+                onChange={(event) => {
+                  setDraft({ ...draft, proxyUrl: event.target.value })
+                  setClearKeys((current) => current.filter((item) => item !== 'proxy'))
+                  resetResults()
+                }}
+                placeholder={
+                  baseline.hasProxyUrl ? '已配置，留空保持原代理' : 'http://127.0.0.1:7897'
+                }
               />
-              <small>可用于中国网络环境下访问模型服务</small>
+              <small>
+                {baseline.hasProxyUrl
+                  ? '已配置代理。填写新地址可替换，已保存的地址不会回显。'
+                  : '可用于访问模型服务；含凭证的代理地址也仅保存在服务端。'}
+              </small>
             </label>
             <label className="field">
               响应超时（秒）
               <input
+                {...fieldProps('timeoutSeconds')}
                 type="number"
                 min="15"
                 max="600"
                 value={draft.timeoutSeconds}
-                onChange={(event) =>
+                onChange={(event) => {
                   setDraft({ ...draft, timeoutSeconds: Number(event.target.value) })
-                }
+                  resetResults()
+                }}
               />
             </label>
           </div>
+          {baseline.hasProxyUrl && (
+            <label className="checkbox-label mini">
+              <input
+                type="checkbox"
+                {...fieldProps('proxyUrl')}
+                checked={clearKeys.includes('proxy')}
+                onChange={(event) => toggleClear('proxy', event.target.checked)}
+              />
+              清除已保存的代理地址
+            </label>
+          )}
           <div className="form-row">
             <label className="field">
               生图尺寸
               <input
+                {...fieldProps('image.size')}
                 value={draft.image.size}
                 onChange={(event) => change('image', 'size', event.target.value)}
               />
@@ -350,6 +459,7 @@ export default function SettingsModal({
             <label className="field">
               画质
               <input
+                {...fieldProps('image.quality')}
                 value={draft.image.quality}
                 onChange={(event) => change('image', 'quality', event.target.value)}
                 placeholder="auto / medium / standard"
@@ -361,6 +471,7 @@ export default function SettingsModal({
             <label className="field">
               静态生成方式
               <select
+                {...fieldProps('image.batchMode')}
                 value={draft.image.batchMode}
                 onChange={(event) => change('image', 'batchMode', event.target.value)}
               >
@@ -372,6 +483,7 @@ export default function SettingsModal({
               <label className="field">
                 Chat Completions Token 参数
                 <select
+                  {...fieldProps('chat.maxTokensField')}
                   value={draft.chat.maxTokensField}
                   onChange={(event) => change('chat', 'maxTokensField', event.target.value)}
                 >
@@ -384,6 +496,7 @@ export default function SettingsModal({
               <label className="field">
                 Anthropic API 版本
                 <input
+                  {...fieldProps('chat.anthropicVersion')}
                   value={draft.chat.anthropicVersion}
                   onChange={(event) => change('chat', 'anthropicVersion', event.target.value)}
                   placeholder="2026-10-21"
@@ -395,6 +508,7 @@ export default function SettingsModal({
             <label className="checkbox-label">
               <input
                 type="checkbox"
+                {...fieldProps('image.supportsEdits')}
                 checked={draft.image.supportsEdits}
                 onChange={(event) => change('image', 'supportsEdits', event.target.checked)}
               />
@@ -403,6 +517,7 @@ export default function SettingsModal({
             <label className="checkbox-label">
               <input
                 type="checkbox"
+                {...fieldProps('image.transparentBackground')}
                 checked={draft.image.transparentBackground}
                 onChange={(event) => change('image', 'transparentBackground', event.target.checked)}
               />
@@ -412,6 +527,7 @@ export default function SettingsModal({
               <label className="checkbox-label">
                 <input
                   type="checkbox"
+                  {...fieldProps('chat.structuredOutput')}
                   checked={draft.chat.structuredOutput}
                   onChange={(event) => change('chat', 'structuredOutput', event.target.checked)}
                 />
@@ -425,6 +541,7 @@ export default function SettingsModal({
               <textarea
                 rows={3}
                 className="code-input"
+                {...fieldProps('chat.extraBody')}
                 value={draft.chat.extraBody}
                 onChange={(event) => change('chat', 'extraBody', event.target.value)}
                 spellCheck={false}
@@ -435,6 +552,7 @@ export default function SettingsModal({
               <textarea
                 rows={3}
                 className="code-input"
+                {...fieldProps('image.extraBody')}
                 value={draft.image.extraBody}
                 onChange={(event) => change('image', 'extraBody', event.target.value)}
                 spellCheck={false}
@@ -445,18 +563,45 @@ export default function SettingsModal({
             自定义原生 GIF 接口（可选）
             <input
               type="url"
+              {...fieldProps('gif.endpoint')}
               value={draft.gif.endpoint}
               onChange={(event) => setDraft({ ...draft, gif: { endpoint: event.target.value } })}
               placeholder="https://你的服务/v1/gifs/generations"
             />
-            <small>不填写时，可使用本地轻动效或 AI 逐帧合成</small>
+            <small>仅与生图服务同源时复用生图密钥；也可使用免密钥的本机地址。</small>
           </label>
         </div>
       </details>
       <div className="privacy-note">
         <ShieldCheck aria-hidden="true" size={17} />
-        <span>密钥仅存于本地服务端，页面不会回传已保存的密钥。</span>
+        <span>已保存的密钥和代理地址仅存于本地服务端，页面只显示是否已配置。</span>
       </div>
+      {conflict && (
+        <div className="error-box" role="alert" tabIndex={-1} ref={conflictBox}>
+          <strong>设置冲突：其他窗口已更新以下字段</strong>
+          <ul>
+            {conflict.fields.map((path) => (
+              <li key={path} id={'conflict-' + path}>
+                {settingLabels[path]} · 当前已保存：{latestValue(conflict.settings, path)}
+              </li>
+            ))}
+          </ul>
+          <p>请选择这些字段使用哪个版本。其他未保存的修改将保留，此处选择后不会立即保存。</p>
+          <div className="button-row">
+            <button className="button secondary" onClick={() => resolveConflict(false)}>
+              采用最新值
+            </button>
+            <button className="button secondary" onClick={() => resolveConflict(true)}>
+              保留我的修改
+            </button>
+          </div>
+        </div>
+      )}
+      {notice && (
+        <p className="field-note" role="status">
+          {notice}
+        </p>
+      )}
       {error && (
         <p className="error-box" role="alert">
           {error}
@@ -467,7 +612,12 @@ export default function SettingsModal({
           <Zap aria-hidden="true" size={14} />
           试跑使用当前填写的配置，发起 1 次真实调用。
         </span>
-        <button className="button primary" disabled={Boolean(busy)} onClick={() => void save()}>
+        <button
+          ref={saveButton}
+          className="button primary"
+          disabled={locked}
+          onClick={() => void save()}
+        >
           {busy === 'save' ? (
             <LoaderCircle aria-hidden="true" size={16} className="spin" />
           ) : (

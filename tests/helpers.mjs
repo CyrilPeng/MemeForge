@@ -67,6 +67,13 @@ export async function fixture(test, { seed = false } = {}) {
   return { base, store, runner, request, waitJob, dataDirectory }
 }
 
+export async function confirmedJob(request, projectId, parameters) {
+  const route = '/projects/' + projectId
+  const { estimateId } = await request(route + '/estimate', 'POST', parameters)
+  assert.ok(estimateId, '测试客户端必须回传服务端提供的估算标识')
+  return request(route + '/jobs', 'POST', { ...parameters, estimateId }, 202)
+}
+
 export async function readBody(request) {
   const chunks = []
   for await (const chunk of request) chunks.push(chunk)

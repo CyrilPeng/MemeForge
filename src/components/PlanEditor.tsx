@@ -1,28 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Check, ImagePlus, LoaderCircle, Save, Sparkles, X } from 'lucide-react'
-import type { Plan, PlanDraft, Project } from '../types'
+import type { Plan, Project } from '../types'
 import { DEFAULT_LABELS } from '../constants'
 import { api, ApiError } from '../api'
+import { planDraftQueue } from '../plan-draft-queue'
 import {
   stickerDownloadName,
   wechatKeyword,
   wechatKeywordIssues,
   wechatNameError,
 } from '../../shared/sticker-download.mjs'
-
-type LocalDraft = { draft: PlanDraft; basedOn: string | null }
-
-function loadDraft(key: string, basedOn: string | null): LocalDraft | null {
-  try {
-    const stored = JSON.parse(sessionStorage.getItem(key) || 'null')
-    if (stored?.draft?.id && Array.isArray(stored.draft.plan?.stickers)) return stored
-    if (Number.isInteger(stored?.revision) && Array.isArray(stored?.plan?.stickers))
-      return { draft: { ...stored, id: crypto.randomUUID() }, basedOn }
-    return null
-  } catch {
-    return null
-  }
-}
 
 function TextStickerPreview({ stickers }: { stickers: Plan['stickers'] }) {
   const [selected, setSelected] = useState('01')
@@ -95,17 +82,17 @@ export default function PlanEditor({
   onRemoveReference: (id: string) => void
   onGenerate: () => void
 }) {
-  const key = `meme-forge-plan-draft:${project.id}`
-  const storedId = project.planDraft?.id ?? null
-  const [localDraft, setLocalDraft] = useState(() => loadDraft(key, storedId))
-  const working = localDraft?.draft ?? project.planDraft
-  const draft = working?.plan ?? project.plan
-  const conflict = working && working.revision !== project.planRevision
-  const pendingDraft = localDraft && localDraft.draft.id !== storedId
-  const draftConflict = pendingDraft && localDraft.basedOn !== storedId
-  const [writingDraft, setWritingDraft] = useState(false)
-  const [draftError, setDraftError] = useState('')
-  const [saving, setSaving] = useState(false)
+  const queue = planDraftQueue(project.id, project.planDraft?.id ?? null)
+  const state = useSyncExternalStore(queue.subscribe, queue.getSnapshot)
+  const current = state.latest && state.latest.revision > project.revision ? state.latest : project
+  const storedId = current.planDraft?.id ?? null
+  const working = state.local?.draft ?? current.planDraft
+  const draft = working?.plan ?? current.plan
+  const conflict = working && working.revision !== current.planRevision
+  const pendingDraft = state.local?.draft.id === storedId ? null : state.local
+  const draftConflict = state.conflict || (pendingDraft && pendingDraft.basedOn !== storedId)
+  const writingDraft = state.activity === 'writing'
+  const saving = state.activity === 'finishing'
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
   const wechatFields = useRef<HTMLDetailsElement>(null)
@@ -123,59 +110,15 @@ export default function PlanEditor({
     return () => window.cancelAnimationFrame(frame)
   }, [wechatField, onWechatFieldFocus])
   useEffect(() => {
-    try {
-      if (localDraft) sessionStorage.setItem(key, JSON.stringify(localDraft))
-      else sessionStorage.removeItem(key)
-    } catch {
-      // An unavailable browser store still allows editing the current form.
-    }
-  }, [key, localDraft])
-
-  useEffect(() => {
-    if (!pendingDraft || draftConflict || draftError || busy || saving || writingDraft) return
-    const sent = localDraft.draft
-    const timer = window.setTimeout(() => {
-      setWritingDraft(true)
-      void api<Project>(`/projects/${project.id}/plan-draft`, {
-        method: 'PUT',
-        headers: { 'If-Match': `"${storedId ?? 'none'}"` },
-        body: JSON.stringify({ draft: sent }),
-        signal: AbortSignal.timeout(10000),
-      })
-        .then((updated) => {
-          onDraftUpdate(updated)
-          setLocalDraft((current) =>
-            current && current.draft.id !== sent.id ? { ...current, basedOn: sent.id } : null,
-          )
-        })
-        .catch((failure) => {
-          if (failure instanceof ApiError && failure.status === 409 && failure.data.project)
-            onDraftUpdate(failure.data.project as Project)
-          else setDraftError((failure as Error).message)
-        })
-        .finally(() => setWritingDraft(false))
-    }, 400)
-    return () => window.clearTimeout(timer)
-  }, [
-    pendingDraft,
-    draftConflict,
-    draftError,
-    busy,
-    saving,
-    writingDraft,
-    localDraft,
-    project.id,
-    storedId,
-    onDraftUpdate,
-  ])
+    queue.observe(project, onDraftUpdate)
+  }, [queue, project, onDraftUpdate])
 
   function setDraft(plan: Plan) {
     setSaved(false)
-    setDraftError('')
-    setLocalDraft({
-      draft: { id: crypto.randomUUID(), plan, revision: working?.revision ?? project.planRevision },
-      basedOn: pendingDraft ? localDraft.basedOn : storedId,
-    })
+    queue.edit(
+      { id: crypto.randomUUID(), plan, revision: working?.revision ?? current.planRevision },
+      storedId,
+    )
   }
   function setCount(count: 8 | 16 | 24) {
     const stickers = draft.stickers.slice(0, count)
@@ -193,40 +136,30 @@ export default function PlanEditor({
     setDraft({ ...draft, count, stickers })
   }
   async function save(revision: number) {
-    setSaving(true)
     setError('')
     try {
-      await onSave(draft, revision, storedId ?? undefined)
-      setLocalDraft(null)
-      setDraftError('')
+      await queue.finish(current, (id) => onSave(draft, revision, id ?? undefined))
       setSaved(true)
     } catch (failure) {
       setError((failure as Error).message)
-    } finally {
-      setSaving(false)
     }
   }
   async function discardDraft() {
-    setSaving(true)
     setError('')
     try {
-      if (storedId)
-        onDraftUpdate(
-          await api<Project>(`/projects/${project.id}/plan-draft`, {
-            method: 'PUT',
-            headers: { 'If-Match': `"${storedId}"` },
-            body: JSON.stringify({ draft: null }),
-            signal: AbortSignal.timeout(10000),
-          }),
-        )
-      setLocalDraft(null)
-      setDraftError('')
+      await queue.finish(current, async (id) => {
+        if (!id) return
+        return api<Project>(`/projects/${project.id}/plan-draft`, {
+          method: 'PUT',
+          headers: { 'If-Match': `"${id}"` },
+          body: JSON.stringify({ draft: null }),
+          signal: AbortSignal.timeout(10000),
+        })
+      })
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 409 && failure.data.project)
         onDraftUpdate(failure.data.project as Project)
       setError((failure as Error).message)
-    } finally {
-      setSaving(false)
     }
   }
   return (
@@ -501,20 +434,14 @@ export default function PlanEditor({
             <button
               className="button small secondary"
               disabled={busy || saving || writingDraft}
-              onClick={() => {
-                setLocalDraft(null)
-                setDraftError('')
-              }}
+              onClick={() => queue.resolveConflict(current, false)}
             >
               载入工作台已保存的版本
             </button>
             <button
               className="button small secondary"
               disabled={busy || saving || writingDraft}
-              onClick={() => {
-                setLocalDraft((current) => current && { ...current, basedOn: storedId })
-                setDraftError('')
-              }}
+              onClick={() => queue.resolveConflict(current, true)}
             >
               保留我的编辑
             </button>
@@ -535,7 +462,7 @@ export default function PlanEditor({
               <button
                 className="button small secondary"
                 disabled={busy || saving || writingDraft}
-                onClick={() => void save(project.planRevision)}
+                onClick={() => void save(current.planRevision)}
               >
                 用我的草稿覆盖最新版
               </button>
@@ -543,27 +470,35 @@ export default function PlanEditor({
           </div>
         )
       )}
-      {draftError && (
+      {state.error && (
         <p className="field-note error-text" role="alert">
-          草稿暂未保存到工作台。{draftError}{' '}
-          <button className="text-button" disabled={busy} onClick={() => setDraftError('')}>
+          {state.error}{' '}
+          <button
+            className="text-button"
+            disabled={busy || saving || writingDraft}
+            onClick={() => void queue.flush().catch(() => {})}
+          >
             重试
           </button>
         </p>
       )}
       <footer className="plan-footer">
         <small role="status">
-          {working
-            ? pendingDraft
-              ? '最新编辑已暂存在此标签页。'
-              : '草稿已保存到作品。'
-            : '修改角色或画风后，需要重新锁定角色。'}
+          {pendingDraft
+            ? draftConflict || state.error
+              ? '最新编辑尚未保存到作品。'
+              : writingDraft
+                ? '正在保存草稿…'
+                : '等待保存草稿…'
+            : working
+              ? '草稿已保存到作品。'
+              : '修改角色或画风后，需要重新锁定角色。'}
         </small>
         <div className="button-row">
           <button
             className="button secondary"
             disabled={busy || saving || writingDraft || Boolean(conflict || draftConflict)}
-            onClick={() => void save(working?.revision ?? project.planRevision)}
+            onClick={() => void save(working?.revision ?? current.planRevision)}
           >
             {saving ? (
               <LoaderCircle aria-hidden="true" size={16} className="spin" />

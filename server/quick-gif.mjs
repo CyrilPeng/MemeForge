@@ -6,6 +6,7 @@ import { checkImage, normalizeSticker } from './images.mjs'
 import { generateImage, safeProviderError } from './providers.mjs'
 import { supportsDrawing, supportsPlanning } from './schemas.mjs'
 import { readImageUpload } from './sticker-assets.mjs'
+import { acceptsReferenceImages } from '../shared/image-capabilities.mjs'
 
 const RECORD = 'quick-gif/job.json'
 const active = (job) => job && ['queued', 'running'].includes(job.status)
@@ -14,11 +15,7 @@ function validateMode(options, settings, hasSource) {
   let error
   if (options.gifMode === 'native' && !settings.gif.endpoint)
     error = '请先配置自定义 GIF 接口地址。'
-  if (
-    options.gifMode === 'ai' &&
-    settings.image.protocol === 'images' &&
-    !settings.image.supportsEdits
-  )
+  if (options.gifMode === 'ai' && !acceptsReferenceImages(settings.image))
     error = 'AI 逐帧需要参考图编辑。请开启编辑，或选择本地预览动效。'
   if (options.gifMode === 'storyboard' && !supportsStoryboard(settings))
     error = 'AI 动作分镜需要配置生图模型并启用参考图编辑。'
@@ -131,6 +128,10 @@ export class QuickGifJobs {
     return path.join(this.directory, id + (kind === 'result' ? '-result.gif' : '-' + kind + '.png'))
   }
 
+  successfulId(job = this.job) {
+    return job?.status === 'completed' ? job.id : job?.lastSuccessfulId
+  }
+
   describe(job = this.job) {
     if (!job) return null
     const { id, status, stage, error, animation, options } = job
@@ -141,6 +142,23 @@ export class QuickGifJobs {
       error,
       animation,
       prompt: options.prompt,
+      gifMode: options.gifMode,
+      frames: options.frames,
+      retryEstimate: {
+        imageCalls:
+          Number(!job.hasSource && !job.hasReference) +
+          (options.gifMode === 'ai'
+            ? options.frames
+            : Number(['storyboard', 'native'].includes(options.gifMode))),
+        planningCalls: Number(
+          options.gifMode === 'storyboard' &&
+            options.autoPlan &&
+            !job.animation &&
+            !options.animation,
+        ),
+      },
+      lastSuccessfulUrl:
+        this.successfulId(job) && '/api/quick-gif/jobs/' + this.successfulId(job) + '/result',
       resultUrl: status === 'completed' ? '/api/quick-gif/jobs/' + id + '/result' : undefined,
     }
   }
@@ -164,6 +182,7 @@ export class QuickGifJobs {
         status: 'queued',
         stage: 'queued',
         hasReference: Boolean(dataUrl),
+        lastSuccessfulId: this.successfulId(),
       }
       if (dataUrl) {
         const { bytes } = await readImageUpload(dataUrl)
@@ -176,9 +195,10 @@ export class QuickGifJobs {
       this.launch(job, settings)
       if (previous) {
         await Promise.allSettled(
-          ['reference', 'source', 'result'].map((kind) =>
-            fs.rm(this.filename(previous.id, kind), { force: true }),
-          ),
+          (previous.id === job.lastSuccessfulId
+            ? ['reference', 'source']
+            : ['reference', 'source', 'result']
+          ).map((kind) => fs.rm(this.filename(previous.id, kind), { force: true })),
         )
       }
       return this.describe(job)
@@ -216,10 +236,9 @@ export class QuickGifJobs {
   }
 
   async result(id) {
-    const job = this.current(id)
-    if (job.status !== 'completed')
+    if (id !== this.successfulId())
       throw Object.assign(new Error('动图还未生成。'), { status: 404 })
-    return fs.readFile(this.filename(job.id, 'result'))
+    return fs.readFile(this.filename(id, 'result'))
   }
 
   launch(job, settings) {
@@ -261,9 +280,18 @@ export class QuickGifJobs {
       })
       await fs.writeFile(this.filename(job.id, 'result'), buffer)
       signal.throwIfAborted()
-      const finished = { ...job, animation, status: 'completed', stage: 'finished' }
+      const previousId = job.lastSuccessfulId
+      const finished = {
+        ...job,
+        animation,
+        status: 'completed',
+        stage: 'finished',
+        lastSuccessfulId: job.id,
+      }
       await this.save(finished)
       Object.assign(job, finished)
+      if (previousId && previousId !== job.id)
+        await fs.rm(this.filename(previousId, 'result'), { force: true }).catch(() => {})
     } catch (error) {
       const failed = {
         ...job,

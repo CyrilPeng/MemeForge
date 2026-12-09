@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { Download, FileArchive, LoaderCircle } from 'lucide-react'
 import Modal from './Modal'
 import { CaptionFields, StickerDownloadPreview } from './CaptionFields'
-import { addCaptionQuery, api, downloadFile, stickerDownloadUrl } from '../api'
+import { addCaptionQuery, api, ApiError, downloadFile, stickerDownloadUrl } from '../api'
+import { flushPlanDraft } from '../plan-draft-queue'
 import {
   captionSettings,
   stickerDownloadName,
@@ -13,10 +14,11 @@ import type { ExportCheck, ExportProfile, Project, WechatProfile } from '../type
 const formatSize = (bytes: number) => Math.ceil(bytes / 1024) + ' KB'
 
 export default function ExportModal({
-  project,
+  project: liveProject,
   ids,
   initialProfile = 'archive',
   onSaveCaptions,
+  onProjectChange,
   onWechatProfileChange,
   onClose,
   onResolve,
@@ -25,10 +27,12 @@ export default function ExportModal({
   ids?: string[]
   initialProfile?: ExportProfile
   onSaveCaptions: (settings: CaptionSettings) => Promise<void>
+  onProjectChange: (project: Project) => void
   onWechatProfileChange: (profile: WechatProfile) => void
   onClose: () => void
   onResolve: (path: string) => void
 }) {
+  const [project, setSnapshot] = useState(liveProject)
   const [profile, setProfile] = useState<ExportProfile | 'backup'>(initialProfile)
   const [compress, setCompress] = useState(false)
   const [partial, setPartial] = useState(false)
@@ -36,6 +40,7 @@ export default function ExportModal({
   const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [outdated, setOutdated] = useState(false)
   const [downloaded, setDownloaded] = useState(false)
   const [captionMode, setCaptionMode] = useState<'saved' | 'on' | 'off'>('saved')
   const [captionStyle, setCaptionStyle] = useState(() => captionSettings(project))
@@ -44,6 +49,7 @@ export default function ExportModal({
   const [comparePath, setComparePath] = useState('')
   const archive = profile === 'archive'
   const backup = profile === 'backup'
+  const needsRefresh = !backup && (outdated || liveProject.revision > project.revision)
   const illustrated = project.plan.textMode !== 'text-only'
   const captions =
     illustrated && captionMode !== 'saved'
@@ -67,6 +73,7 @@ export default function ExportModal({
   const options = new URLSearchParams({
     profile: backup ? 'archive' : profile,
     compress: String(!archive && !backup && compress),
+    revision: String(project.revision),
   })
   if (ids) options.set('ids', ids.join(','))
   addCaptionQuery(options, captions)
@@ -75,6 +82,7 @@ export default function ExportModal({
   useEffect(() => {
     setError('')
     setDownloaded(false)
+    setOutdated(false)
     if (backup) return
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
@@ -85,7 +93,10 @@ export default function ExportModal({
           if (!controller.signal.aborted) setCheck({ key: checkKey, result })
         })
         .catch((failure) => {
-          if (!controller.signal.aborted) setError((failure as Error).message)
+          if (!controller.signal.aborted) {
+            setError((failure as Error).message)
+            setOutdated(failure instanceof ApiError && failure.status === 412)
+          }
         })
     }, 300)
     return () => {
@@ -115,8 +126,28 @@ export default function ExportModal({
       const url = backup
         ? endpoint + '/backup'
         : endpoint + '/export?' + query + '&partial=' + (archive && partial)
+      if (backup) await flushPlanDraft(project.id)
       await downloadFile(url, filename)
       setDownloaded(true)
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 412) {
+        setOutdated(true)
+        setCheck(undefined)
+      }
+      setError((failure as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function refreshPreview() {
+    setBusy(true)
+    try {
+      const latest = await api<Project>('/projects/' + project.id)
+      setSnapshot(latest)
+      onProjectChange(latest)
+      setOutdated(false)
+      setError('')
     } catch (failure) {
       setError((failure as Error).message)
     } finally {
@@ -136,7 +167,8 @@ export default function ExportModal({
     ) ?? []
   const compared = oversizedGifs.find(({ path }) => path === comparePath) ?? oversizedGifs[0]
   const comparedId = compared && /^main\/(\d{2})\.gif$/.exec(compared.path)?.[1]
-  const comparisonUrl = comparedId && stickerDownloadUrl(project.id, comparedId, 'gif', captions)
+  const comparisonUrl =
+    comparedId && stickerDownloadUrl(project.id, comparedId, 'gif', captions, project.revision)
   const title = ids ? `下载已选的 ${ids.length} 张表情` : '导出作品'
   const selection = (
     <label className="field">
@@ -165,9 +197,14 @@ export default function ExportModal({
           ZIP 文件已下载。
         </p>
       )}
-      {error && (
+      {(error || needsRefresh) && (
         <p className="error-box" role="alert">
-          {error}
+          {error || '作品已更新。当前仍显示上次预览，请重新核对后下载。'}
+          {needsRefresh && (
+            <button className="text-button" disabled={busy} onClick={() => void refreshPreview()}>
+              载入最新版本并重新预检
+            </button>
+          )}
         </p>
       )}
       <footer className="modal-footer">
@@ -180,6 +217,7 @@ export default function ExportModal({
           disabled={
             busy ||
             saving ||
+            needsRefresh ||
             (!backup &&
               (!currentCheck?.completed || (!currentCheck.ready && !(archive && partial))))
           }
@@ -256,6 +294,15 @@ export default function ExportModal({
           </div>
           {previewItem && (
             <div>
+              {items.some(
+                ({ id }) =>
+                  project.stickers[id]?.png?.fixedCaption ||
+                  project.stickers[id]?.gif?.fixedCaption,
+              ) && (
+                <p className="field-note">
+                  已嵌字或字幕来源不明的导入成品将按原样下载；整套字幕设置仅对可编辑的素材生效。
+                </p>
+              )}
               <label className="field">
                 预览表情
                 <select
@@ -272,7 +319,13 @@ export default function ExportModal({
               </label>
               <StickerDownloadPreview
                 key={project.revision}
-                url={stickerDownloadUrl(project.id, previewItem.id, previewFormat, captions)}
+                url={stickerDownloadUrl(
+                  project.id,
+                  previewItem.id,
+                  previewFormat,
+                  captions,
+                  project.revision,
+                )}
                 label={previewItem.label}
                 animated={previewFormat === 'gif'}
               />

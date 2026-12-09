@@ -16,9 +16,7 @@ import { MATERIAL_SPECS, WECHAT_APPRECIATION_IDS } from './specs.mjs'
 import { materialSignature, rememberMaterial, stickerSignature } from './versions.mjs'
 
 const exportManifest = z.object({
-  schemaVersion: z.literal(2),
   profile: z.enum(['archive', 'wechat-static', 'wechat-animated']),
-  plan: planSchema,
   demo: z.boolean().default(false),
   wechatMode: z.boolean().optional(),
   wechatAppreciationIds: wechatAppreciationIdsSchema.optional(),
@@ -26,18 +24,70 @@ const exportManifest = z.object({
     .array(
       z.object({
         path: z.string().max(250),
+        captionLayer: z.enum(['editable', 'fixed', 'unknown']).optional(),
         bytes: z.number().int().positive().max(MAX_PROJECT_ASSET),
       }),
     )
     .max(24 * 3 + MATERIAL_SPECS.length),
 })
 
+const archiveSchema = z.discriminatedUnion('schemaVersion', [
+  exportManifest.extend({ schemaVersion: z.literal(2), plan: planSchema }),
+  exportManifest.extend({
+    schemaVersion: z.literal(3),
+    profile: z.literal('archive'),
+    plan: z.object({
+      name: z.string().min(1).max(20),
+      textMode: z.enum(['none', 'caption', 'text-only']),
+      stickers: z
+        .array(
+          z.object({
+            id: z.string().regex(/^\d{2}$/u),
+            label: z.string().min(1).max(16),
+            caption: z.string().max(24),
+          }),
+        )
+        .min(1)
+        .max(24),
+    }),
+  }),
+])
+
+function editableSelection(selection) {
+  const stickers = selection.stickers.map((item) => ({ ...item, prompt: '' }))
+  const usedIds = new Set(stickers.map((item) => item.id))
+  const labels = new Set(stickers.map((item) => item.label))
+  const highest = Math.max(
+    stickers.length,
+    ...stickers.map((item) => Number(item.id)).filter((i) => i <= 24),
+  )
+  const count = [8, 16, 24].find((n) => n >= highest)
+  // Fill only with newly generated empty slots, never metadata from withheld stickers.
+  for (let i = 1; stickers.length < count; i++) {
+    const id = String(i).padStart(2, '0')
+    if (usedIds.has(id)) continue
+    let label = '待创作 ' + id
+    while (labels.has(label)) label += '·'
+    labels.add(label)
+    stickers.push({ id, label, caption: '', prompt: '' })
+  }
+  return planSchema.parse({
+    ...selection,
+    count,
+    character: '',
+    style: '',
+    introduction: '',
+    stickers: stickers.sort((a, b) => a.id.localeCompare(b.id)),
+  })
+}
+
 async function readExport(entries, signal) {
   const entry = entries.get('manifest.json')
   if (!entry) throw backupError('无法识别这个 ZIP，请选择 Meme Forge 导出的工程备份或素材包。')
   try {
     const bytes = await readProjectZipEntry(entry, MAX_PROJECT_MANIFEST, signal)
-    return exportManifest.parse(JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/u, '')))
+    const parsed = archiveSchema.parse(JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/u, '')))
+    return parsed.schemaVersion === 3 ? { ...parsed, plan: editableSelection(parsed.plan) } : parsed
   } catch {
     signal?.throwIfAborted()
     throw backupError('素材包清单损坏或版本不受支持。')
@@ -48,6 +98,12 @@ export async function importStickerArchive(store, entries, signal) {
   const source = await readExport(entries, signal)
   const { plan, profile, demo } = source
   const animated = profile === 'wechat-animated'
+  const captionLayers = new Map(source.files.map((file) => [file.path, file.captionLayer]))
+  function fixedCaption(name) {
+    if (plan.textMode === 'text-only') return undefined
+    const layer = captionLayers.get(name) ?? 'unknown'
+    return layer === 'editable' ? undefined : layer
+  }
   const declared = new Map(source.files.map(({ path, bytes }) => [path, bytes]))
   const remaining = new Set(entries.keys())
   for (const metadata of ['manifest.json', 'introduction.txt', '素材说明.txt'])
@@ -137,6 +193,7 @@ export async function importStickerArchive(store, entries, signal) {
     png.sourcePortraitId = null
     png.signature = stickerSignature(plan, item)
     png.bakedCaption = false
+    png.fixedCaption = fixedCaption('main/' + stem + (animated ? '.gif' : '.png'))
     const state = { png, versions: [{ ...png, type: 'png' }] }
     if (gif) {
       state.gif = {
@@ -144,6 +201,7 @@ export async function importStickerArchive(store, entries, signal) {
         frames: gif.asset.inspection.frames,
         sourcePngId: png.id,
         bakedCaption: false,
+        fixedCaption: fixedCaption('main/' + stem + '.gif'),
       }
       state.versions.push({ ...state.gif, type: 'gif' })
     }

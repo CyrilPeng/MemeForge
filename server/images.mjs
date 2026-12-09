@@ -1,4 +1,5 @@
 import sharp from 'sharp'
+import { retimeGif } from './gif-timing.mjs'
 import gifenc from 'gifenc'
 import { escapeXml } from '../shared/sticker-illustration.mjs'
 
@@ -384,7 +385,8 @@ export async function encodeGif(frames, delay = 150, { loop = 0, caption } = {})
       transparent: true,
       transparentIndex,
       delay: Array.isArray(delay) ? (delay[index] ?? 150) : delay,
-      repeat: loop,
+      // Sharp uses total plays, gifenc uses extra repetitions (-1 omits the loop extension).
+      repeat: loop === 0 ? 0 : loop > 1 ? loop - 1 : -1,
       dispose: 2,
     })
   }
@@ -609,6 +611,7 @@ export async function editStickerGif(buffer, { delays, replacement }) {
     throw Object.assign(new Error('帧数或帧编号与当前动图不符，请重新打开后再编辑。'), {
       status: 400,
     })
+  if (!replacement && delays) return retimeGif(buffer, delays)
   const frames = []
   for (let frame = 1; frame <= pages; frame++) {
     frames.push(

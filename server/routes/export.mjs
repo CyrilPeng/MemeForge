@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { captionQuery } from '../schemas.mjs'
-import { createExport, validateExport } from '../export.mjs'
+import { exportProject, createExport, validateExport } from '../export.mjs'
 
 const exportQuery = z.object({
   profile: z.enum(['archive', 'wechat-static', 'wechat-animated']).default('archive'),
@@ -37,15 +37,19 @@ export function registerExport(app, context) {
   } = context
   app.get('/api/projects/:id/export-check', async (request, response) =>
     response.json(
-      await validateExport(store, store.getProject(request.params.id), {
-        ...exportQuery.parse(request.query),
-        captions: captionQuery.parse(request.query),
-        signal: abortOnClose(response),
-      }),
+      await validateExport(
+        store,
+        await exportProject(store, request.params.id, request.query.revision),
+        {
+          ...exportQuery.parse(request.query),
+          captions: captionQuery.parse(request.query),
+          signal: abortOnClose(response),
+        },
+      ),
     ),
   )
   app.get('/api/projects/:id/export', async (request, response) => {
-    const project = store.getProject(request.params.id)
+    const project = await exportProject(store, request.params.id, request.query.revision)
     const { buffer, validation } = await createExport(store, project, {
       ...exportQuery.parse(request.query),
       captions: captionQuery.parse(request.query),

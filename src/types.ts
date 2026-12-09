@@ -40,6 +40,9 @@ export type Asset = {
   storyboard?: Asset
   frames?: number
   bakedCaption?: boolean
+  fixedCaption?: 'fixed' | 'unknown'
+  sourcePngId?: string
+  repairSource?: RepairSource
   stale?: boolean
   wechat?: boolean
 }
@@ -105,7 +108,9 @@ export type Job = {
   progress: number
   succeeded: number
   calls: number
+  estimateId?: string
   estimatedCalls: number
+  estimatedMode?: string
   model: string
   error?: string
   cancelling?: boolean
@@ -153,7 +158,7 @@ export type Project = {
   animationDrafts?: Record<string, AnimationDesign>
   chatting?: boolean
 }
-export type ProjectProgress = { revision: number }
+export type ProjectProgress = { revision: number; chatting: boolean }
 export type ProjectSummary = {
   id: string
   name: string
@@ -182,6 +187,7 @@ export type SyncLocalProject = {
   id: string
   name: string
   state: SyncState
+  remoteState?: SyncState
   status: 'new' | 'synced' | 'pending' | 'conflict'
   syncedAt?: string
   conflict?: SyncConflict
@@ -209,8 +215,10 @@ export type Provider = {
   extraBody: string
 }
 export type Settings = {
+  version: { id: string; revision: number }
   canPlan: boolean
   canDraw: boolean
+  hasProxyUrl: boolean
   proxyUrl: string
   timeoutSeconds: number
   chat: Provider & { structuredOutput: boolean; maxTokensField: string; anthropicVersion: string }
@@ -232,15 +240,22 @@ export type MaterialSpec = {
   wechat: { limit: number; transparent: boolean; required?: boolean; framing?: string }
 }
 export type Estimate = {
+  estimateId: string
   targets: GenerationTarget[]
   calls: number
   materialCalls: number
   planningCalls: number
   needsImageConnection: boolean
+  referenceUnavailable: boolean
   model: string
+  planningModel: string | null
+  connection: string | null
+  mode: string
+  planRevision: number
   outputs: number
 }
 export type ExportCheck = {
+  revision: number
   ready: boolean
   completed: number
   expected: number

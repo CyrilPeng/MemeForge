@@ -1,5 +1,19 @@
-import { estimateJob } from '../jobs.mjs'
+import { EstimateConflict, estimateJob } from '../jobs.mjs'
 import { jobSchema } from '../schemas.mjs'
+
+async function sendJob(response, project, pending) {
+  try {
+    const job = await pending
+    response.status(202).json({ job, project })
+  } catch (error) {
+    if (!(error instanceof EstimateConflict)) throw error
+    response.status(error.status).json({
+      code: error.code,
+      error: error.message,
+      estimate: error.estimate,
+    })
+  }
+}
 
 export function registerGeneration(app, context) {
   const {
@@ -24,17 +38,29 @@ export function registerGeneration(app, context) {
   app.post('/api/projects/:id/jobs', async (request, response) => {
     const project = store.getProject(request.params.id)
     ensureIdle(project)
-    const job = await runner.create(project, jobSchema.parse(request.body))
-    response.status(202).json({ job, project })
+    await sendJob(
+      response,
+      project,
+      runner.create(project, jobSchema.parse(request.body), {
+        estimateId: request.body.estimateId,
+      }),
+    )
   })
   app.post('/api/projects/:id/jobs/:jobId/cancel', async (request, response) => {
     const project = store.getProject(request.params.id)
     await runner.cancel(project, request.params.jobId)
     response.json(project)
   })
+  app.post('/api/projects/:id/jobs/:jobId/resume/estimate', (request, response) => {
+    const project = store.getProject(request.params.id)
+    response.json(runner.estimateResume(project, request.params.jobId))
+  })
   app.post('/api/projects/:id/jobs/:jobId/resume', async (request, response) => {
     const project = store.getProject(request.params.id)
-    const job = await runner.resume(project, request.params.jobId, ensureIdle)
-    response.status(202).json({ job, project })
+    await sendJob(
+      response,
+      project,
+      runner.resume(project, request.params.jobId, ensureIdle, request.body?.estimateId),
+    )
   })
 }

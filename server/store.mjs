@@ -3,8 +3,13 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import { defaultPlan, selectedAppreciationIds } from './specs.mjs'
-import { initialSettings, settingsSchema } from './schemas.mjs'
-import { migrateVersions, reconcileVersions, stickerSignature } from './versions.mjs'
+import { initialSettings, planSchema, settingsSchema } from './schemas.mjs'
+import {
+  migrateVersions,
+  reconcileVersions,
+  reconcileWechatBanner,
+  stickerSignature,
+} from './versions.mjs'
 
 const interruptedJobMessage = '服务已重启。已完成的图片已保存，可重新生成剩余项目。'
 
@@ -61,8 +66,10 @@ export class Store {
     this.directory = path.resolve(directory)
     this.env = env
     this.projects = new Map()
+    this.unavailable = new Set()
     this.writeQueues = new Map()
     this.indexQueue = Promise.resolve()
+    this.settingsClock = null
     this.scheduledSaves = new Map()
   }
 
@@ -74,13 +81,24 @@ export class Store {
     const ids = await this.readJson('index.json', null)
     for (const id of ids ?? []) {
       this.assertId(id)
-      const project = await this.readJson(`projects/${id}/project.json`, null)
-      if (project) {
+      try {
+        const project = await this.readJson(`projects/${id}/project.json`, null)
+        if (
+          !project ||
+          project.id !== id ||
+          typeof project.updatedAt !== 'string' ||
+          !Array.isArray(project.messages) ||
+          !Array.isArray(project.usage) ||
+          !Array.isArray(project.jobs)
+        )
+          throw new Error('作品清单无效')
+        planSchema.parse(project.plan) // Validate without replacing unrecognized local metadata.
         project.wechatMode ??= false
         project.wechatAppreciationIds ??= selectedAppreciationIds(project)
         project.planRevision ??= 0
         project.animationDrafts ??= {}
         migrateVersions(project)
+        const bannerChanged = reconcileWechatBanner(project)
         refreshAssetUrls(project)
         let interrupted = false
         for (const job of project.jobs || []) {
@@ -98,9 +116,12 @@ export class Store {
           }
           if (job.error === interruptedJobMessage) job.interrupted = true
         }
-        if (interrupted) project.revision = (project.revision || 0) + 1
-        this.projects.set(id, project)
+        if (interrupted || bannerChanged) project.revision = (project.revision || 0) + 1
         await this.writeJson(`projects/${id}/project.json`, project)
+        this.projects.set(id, project)
+      } catch {
+        // Retain both the index entry and original files for recovery.
+        this.unavailable.add(id)
       }
     }
     await this.saveSettings(this.settings)
@@ -166,10 +187,51 @@ export class Store {
     return this.queueWrite(path.dirname(target), () => this.replaceJson(target, content))
   }
 
-  async saveSettings(settings) {
-    this.settings = settingsSchema.parse(settings)
-    await this.writeJson('settings.json', this.settings)
-    return this.settings
+  async saveSettings(update) {
+    // Compare, merge and commit under the same lock. Readers see the old snapshot until rename.
+    return this.queueWrite(this.directory, async () => {
+      let clock = this.settingsClock
+      if (!clock) {
+        // initialize() also calls this for pre-versioned files; the schema strips disk metadata.
+        const { _clock: saved } = await this.readJson('settings.json', {})
+        clock =
+          typeof saved?.id === 'string' &&
+          Number.isSafeInteger(saved.revision) &&
+          saved.revision >= 0 &&
+          saved.fields &&
+          typeof saved.fields === 'object' &&
+          !Array.isArray(saved.fields) &&
+          Object.values(saved.fields).every(
+            (v) => Number.isSafeInteger(v) && v >= 0 && v <= saved.revision,
+          )
+            ? saved
+            : { id: randomUUID(), revision: 0, fields: {} }
+      }
+      const next = settingsSchema.parse(
+        typeof update === 'function' ? update(this.settings, clock) : update,
+      )
+      const changed = []
+      for (const [group, value] of Object.entries(next)) {
+        if (typeof value !== 'object') {
+          if (value !== this.settings[group]) changed.push(group)
+        } else {
+          for (const [field, child] of Object.entries(value))
+            if (child !== this.settings[group][field]) changed.push(group + '.' + field)
+        }
+      }
+      if (changed.length) {
+        clock = { ...clock, revision: clock.revision + 1, fields: { ...clock.fields } }
+        for (const field of changed) clock.fields[field] = clock.revision
+      }
+      if (changed.length || !this.settingsClock)
+        await this.replaceJson(
+          path.join(this.directory, 'settings.json'),
+          JSON.stringify({ ...next, _clock: clock }, null, 2),
+        )
+      this.settings = next
+      this.settingsClock = clock
+      return next
+    })
   }
 
   listProjects({ trash = false } = {}) {
@@ -252,7 +314,7 @@ export class Store {
     const update = this.indexQueue
       .catch(() => {})
       .then(async () => {
-        const ids = new Set(this.projects.keys())
+        const ids = new Set([...this.projects.keys(), ...this.unavailable])
         if (remove) ids.delete(project.id)
         else ids.add(project.id)
         await this.writeJson('index.json', [...ids])
@@ -264,7 +326,10 @@ export class Store {
   }
 
   async importProject(snapshot, files, id = randomUUID()) {
+    if (this.unavailable.has(id) || this.projects.has(id))
+      throw Object.assign(new Error('作品编号已被占用，请另存为新作品。'), { status: 409 })
     const project = { ...snapshot, id, revision: 0 }
+    reconcileWechatBanner(project)
     const directory = path.join(this.projectDirectory(project.id), 'assets')
     refreshAssetUrls(project)
     for (const job of project.jobs) job.projectId = project.id
@@ -300,19 +365,11 @@ export class Store {
         })) ?? [],
       usage: previous?.usage ?? [],
     }
+    reconcileWechatBanner(project)
     refreshAssetUrls(project)
-    const directory = path.join(this.projectDirectory(id), 'assets')
-    await fs.mkdir(directory, { recursive: true })
-    await forEachConcurrently(files, 3, async ([filename, bytes]) => {
-      const target = path.join(directory, filename)
-      const temporary = target + '.' + randomUUID() + '.sync-tmp'
-      try {
-        await fs.writeFile(temporary, bytes, { flag: 'wx' })
-        await fs.rename(temporary, target)
-      } finally {
-        await fs.unlink(temporary).catch(() => {})
-      }
-    })
+    await forEachConcurrently(files, 3, ([filename, bytes]) =>
+      this.restoreAsset(id, filename, bytes),
+    )
     await confirmVersion()
     await this.saveProject(project)
     if (previous) this.projects.set(id, project)
@@ -454,6 +511,11 @@ export class Store {
       prompt,
       createdAt: new Date().toISOString(),
     }
+  }
+
+  async restoreAsset(projectId, filename, bytes) {
+    if (!/^[a-z0-9_-][a-z0-9_.-]{0,179}$/i.test(filename)) throw new Error('素材文件名无效')
+    await this.replaceJson(path.join(this.projectDirectory(projectId), 'assets', filename), bytes)
   }
 
   async readAsset(projectId, asset) {

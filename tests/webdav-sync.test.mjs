@@ -389,3 +389,79 @@ test('写锁串行化 WebDAV 提交，同长度的修改也能得到不同的 ET
   assert.notEqual(dav.files.get(catalog).etag, before)
   assert.equal(dav.locks.size, 0)
 })
+
+test('远端永久删除须确认，且本机新草稿会使旧确认过期', async (t) => {
+  const [dav, a, b] = await Promise.all([davFixture(t), fixture(t), fixture(t)])
+  const up = await dav.save(a, '甲'),
+    sync = await dav.save(b, '乙')
+  const { id } = await a.store.createProject()
+  await up(id)
+  await sync(id)
+  const project = b.store.getProject(id)
+  const draft = {
+    id: randomUUID(),
+    revision: project.planRevision,
+    plan: { ...project.plan, name: '只在乙端' },
+  }
+  await b.store.savePlanDraft(project, draft)
+  await trash(a, id)
+  await a.request('/projects/' + id, 'DELETE')
+  await up(id)
+  assert.equal((await cloud(b)).local[0].remoteState, 'deleted')
+  const first = await sync(id)
+  assert.equal(first.status, 'conflict')
+  assert.equal(b.store.getProject(id).planDraft.id, draft.id)
+  await b.store.savePlanDraft(project, { ...draft, id: randomUUID() })
+  const changed = await sync(id, choice(first.conflict, 'remote'))
+  assert.equal(changed.status, 'conflict')
+  const resolved = await sync(id, choice(changed.conflict, 'both'))
+  assert.equal(resolved.state, 'deleted')
+  assert.equal(b.store.getProject(resolved.copyId).planDraft.plan.name, '只在乙端')
+})
+
+test('从已验证基线修复本机缺失和截断的素材，不发布坏版本或覆盖其他修改', async (t) => {
+  const [dav, a, b, c] = await Promise.all([
+    davFixture(t),
+    fixture(t, { seed: true }),
+    fixture(t),
+    fixture(t),
+  ])
+  const up = await dav.save(a, '甲'),
+    sync = await dav.save(b, '乙'),
+    fresh = await dav.save(c, '丙')
+  const { id } = a.store.listProjects()[0]
+  await up(id)
+  await sync(id)
+  const project = b.store.getProject(id),
+    file = project.stickers['01'].png
+  const name = path.join(b.store.projectDirectory(id), 'assets', file.filename)
+  const original = await fs.readFile(name)
+  const writes = () => matching(dav, 'PUT', /catalog\.json$/u).length
+  const before = writes()
+  await fs.writeFile(name, original.subarray(0, 12))
+  assert.equal((await sync(id)).status, 'unchanged')
+  assert.equal(writes(), before)
+  assert.deepEqual(await fs.readFile(name), original)
+  await fs.unlink(name)
+  await rename(b, id, '保留本机标题')
+  await sync(id)
+  assert.deepEqual(await fs.readFile(name), original)
+  await fresh(id)
+  assert.equal(c.store.getProject(id).plan.name, '保留本机标题')
+  assert.deepEqual(await c.store.readAsset(id, file), original)
+})
+
+test('新增素材的图片头有效但像素数据已截断时，不推进云端目录', async (t) => {
+  const [dav, device] = await Promise.all([davFixture(t), fixture(t, { seed: true })])
+  const sync = await dav.save(device, '本机')
+  const project = device.store.listProjects()[0]
+  await sync(project.id)
+  const original = await device.store.readAsset(project.id, project.stickers['01'].png)
+  const incomplete = original.subarray(0, Math.floor(original.length / 2))
+  const bad = await device.store.asset(project.id, 'new-reference.png', incomplete)
+  project.references.push(bad)
+  await device.store.saveProject(project)
+  const previous = matching(dav, 'PUT', /catalog\.json$/u).length
+  await sync(project.id, undefined, 400)
+  assert.equal(matching(dav, 'PUT', /catalog\.json$/u).length, previous)
+})

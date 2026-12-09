@@ -61,6 +61,20 @@ export const WECHAT_APPRECIATION_IDS = MATERIAL_SPECS.filter(({ wechat }) => !we
   ({ id }) => id,
 )
 
+// These exact lines identify the theme used to draw a WeChat illustration.
+export function wechatThemeLines(plan, compact = false) {
+  const featured = plan.stickers.slice(0, 6)
+  return [
+    `Album theme to show visually: ${plan.name}. ${plan.introduction}`,
+    `Character identity: ${plan.character}. Style: ${plan.style}. Keep the reference character recognizable and give this album its own composition and expression.`,
+    compact
+      ? 'Album sticker labels for theme and expression: ' +
+        featured.map(({ label }) => label).join(' / ')
+      : 'Album sticker actions and visual cues: ' +
+        featured.map(({ label, prompt }) => label + ': ' + prompt.slice(0, 150)).join(' / '),
+  ]
+}
+
 export function selectedAppreciationIds(project) {
   return (
     project.wechatAppreciationIds ?? WECHAT_APPRECIATION_IDS.filter((id) => project.materials[id])

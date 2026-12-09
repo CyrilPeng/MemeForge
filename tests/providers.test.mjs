@@ -7,6 +7,7 @@ import {
   planWithProvider,
   probeProvider,
   generateImage,
+  generateNativeGif,
   endpoint,
   extractImageSource,
 } from '../server/providers.mjs'
@@ -227,4 +228,31 @@ test('协议边界：普通文字不能当图片，地址末尾不会重复拼�
     }),
     { url: 'https://example.com/dog.png' },
   )
+})
+
+test('自定义 GIF 只向生图服务同源地址发送生图密钥', async (t) => {
+  const received = []
+  const handler = (request, response) => {
+    received.push(request.headers.authorization)
+    request.resume()
+    json(response, { data: [{ b64_json: Buffer.from('GIF89a').toString('base64') }] })
+  }
+  const same = await listen(t, handler)
+  const other = await listen(t, handler)
+  const settings = initialSettings({})
+  settings.image = { ...settings.image, baseUrl: same + '/v1', apiKey: 'test-gif-origin' }
+  const run = (url) => {
+    settings.gif.endpoint = url
+    return generateNativeGif({
+      settings,
+      reference: { bytes: Buffer.from('png') },
+      frames: 4,
+      delay: 100,
+      prompt: '回环测试',
+    })
+  }
+  await run(same + '/gif')
+  await run(other + '/gif')
+  await assert.rejects(run('https://different.invalid/gif'), { status: 400 })
+  assert.deepEqual(received, ['Bearer test-gif-origin', undefined])
 })

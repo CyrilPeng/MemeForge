@@ -12,16 +12,22 @@ const cropFields = [
 
 export default function StickerRepair({
   source,
+  applied,
   disabled,
   onSubmit,
 }: {
   source?: RepairSource
+  applied?: RepairSource
   disabled: boolean
   onSubmit: (repair: Repair) => Promise<void>
 }) {
   const [crop, setCrop] = useState<Crop>(source?.crop ?? { left: 0, top: 0, width: 1, height: 1 })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const unchanged =
+    applied &&
+    applied.asset.id === source?.asset.id &&
+    cropFields.every(([key]) => crop[key] === applied.crop[key])
   const valid =
     crop.width > 0 &&
     crop.height > 0 &&
@@ -96,7 +102,7 @@ export default function StickerRepair({
             </button>
             <button
               className="button small secondary"
-              disabled={disabled || busy || !valid}
+              disabled={disabled || busy || !valid || unchanged}
               onClick={() =>
                 void submit(async () => ({ type: 'crop', sourceId: source.asset.id, crop }))
               }

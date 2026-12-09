@@ -163,3 +163,33 @@ test('重启将中断任务标为失败，并保留已完成项', async (t) => {
   assert.equal(restored.getProject(project.id).jobs[0].items[0].status, 'completed')
   assert.equal(restored.getProject(project.id).jobs[0].items[1].status, 'failed')
 })
+
+test('单份清单损坏时保留原件与索引，健康作品可继续使用并可重新载入修复后的原件', async (t) => {
+  const directory = await temporaryDirectory(t)
+  const store = await new Store(directory, { env: {} }).initialize()
+  const healthy = await store.createProject(),
+    broken = await store.createProject()
+  const file = path.join(store.projectDirectory(broken.id), 'project.json')
+  const good = await fs.readFile(file)
+  await fs.writeFile(file, '{')
+  const opened = await new Store(directory, { env: {} }).initialize()
+  assert.equal(opened.getProject(healthy.id).id, healthy.id)
+  assert.ok(opened.unavailable.has(broken.id))
+  await opened.applyPlan(opened.getProject(healthy.id), { ...healthy.plan, name: '仍可编辑的作品' })
+  await opened.createProject()
+  assert.ok((await opened.readJson('index.json')).includes(broken.id))
+  assert.equal(await fs.readFile(file, 'utf8'), '{')
+  const invalid = JSON.parse(good)
+  invalid.plan.stickers = [{}]
+  const malformed = JSON.stringify(invalid)
+  await fs.writeFile(file, malformed)
+  const invalidStore = await new Store(directory, { env: {} }).initialize()
+  assert.ok(invalidStore.unavailable.has(broken.id))
+  assert.equal(invalidStore.getProject(healthy.id).plan.name, '仍可编辑的作品')
+  assert.equal(await fs.readFile(file, 'utf8'), malformed)
+  await fs.writeFile(file, good)
+  assert.equal(
+    (await new Store(directory, { env: {} }).initialize()).getProject(broken.id).id,
+    broken.id,
+  )
+})

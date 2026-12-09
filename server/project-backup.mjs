@@ -59,6 +59,7 @@ const asset = assetFile.extend({
     .optional(),
   frames: integer.optional(),
   bakedCaption: z.boolean().optional(),
+  fixedCaption: z.enum(['fixed', 'unknown']).optional(),
   stale: z.boolean().optional(),
   wechat: z.boolean().optional(),
   storyboard: assetFile.optional(),
@@ -130,6 +131,8 @@ export const projectSnapshotSchema = z.object({
       succeeded: integer,
       calls: integer,
       estimatedCalls: integer,
+      estimateId: z.string().min(1).max(256).optional(),
+      estimatedMode: z.string().optional(),
       model: z.string(),
       demo: z.boolean().optional(),
       items: z.array(target),
@@ -203,14 +206,19 @@ export function validateProjectAssets(project, assets) {
 export async function validateProjectAsset(bytes, file) {
   if (bytes.length !== file.size || projectDigest(bytes) !== file.sha256)
     throw backupError('工程素材的 SHA-256 校验失败。')
-  const metadata = await sharp(bytes, { limitInputPixels: 30_000_000 })
-    .metadata()
-    .catch(() => null)
-  if (
-    metadata?.format !== file.filename.split('.').at(-1) ||
-    metadata.width * metadata.height > 30_000_000
-  )
+  try {
+    const image = sharp(bytes, { animated: true, limitInputPixels: 30_000_000, failOn: 'warning' })
+    const metadata = await image.metadata()
+    if (
+      metadata.format !== file.filename.split('.').at(-1) ||
+      metadata.width * metadata.height > 30_000_000
+    )
+      throw new Error('图片格式或尺寸错误')
+    // Reading only the header accepts truncated PNGs and incomplete later GIF frames.
+    await image.stats()
+  } catch {
     throw backupError('工程包含损坏或格式不符的图片。')
+  }
 }
 
 export async function createProjectBackup(store, project, signal) {

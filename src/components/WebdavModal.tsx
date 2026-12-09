@@ -232,6 +232,16 @@ function ConflictPanel({
           <small>{formatTime(conflict.remote.updatedAt)}</small>
         </div>
       </div>
+      {cloudDeleted && (
+        <p className="field-note">
+          远端已删除。接受删除会移除本机原稿、草稿和对话；选「保留两份」可先另存本机副本。
+        </p>
+      )}
+      {(localDeleted || cloudDeleted) && (
+        <p className="field-note">
+          同步删除会从云端作品列表移除作品；历史版本和共享素材仍保留在 WebDAV 存储中。
+        </p>
+      )}
       {!localDeleted && (
         <p className="field-note">
           保留两份会另存本机作品，再{cloudDeleted ? '应用云端的永久删除' : '应用云端版本'}。
@@ -532,6 +542,8 @@ export default function WebdavModal({
                             <strong>{project.name}</strong>
                             <small>
                               {statusLabels[project.status]}
+                              {project.remoteState === 'deleted' &&
+                                ' · 远端已删除，需确认本机处理方式'}
                               {project.state !== 'active' && ' · ' + stateLabels[project.state]}
                               {project.syncedAt && ' · 上次同步 ' + formatTime(project.syncedAt)}
                             </small>

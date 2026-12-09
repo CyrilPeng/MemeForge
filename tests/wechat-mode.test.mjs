@@ -1,11 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { Store } from '../server/store.mjs'
+import { createExport, validateExport } from '../server/export.mjs'
+import { targetsFor } from '../server/jobs.mjs'
 import JSZip from 'jszip'
 import sharp from 'sharp'
 import { normalizeWechatMaterial } from '../server/images.mjs'
 import { WECHAT_MATERIALS } from '../server/specs.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
-import { connectMockImage, fixture, json, listen, readBody } from './helpers.mjs'
+import { confirmedJob, connectMockImage, fixture, json, listen, readBody } from './helpers.mjs'
 import { characterPlan } from './sticker-fixtures.mjs'
 
 test('横幅保留延伸到边缘的积雪，同时识别大面积纯白底', async () => {
@@ -32,12 +36,12 @@ test('横幅保留延伸到边缘的积雪，同时识别大面积纯白底', as
 })
 
 test('微信模式将宫格与三项物料排在同一任务中，失败后可只重试物料', async (t) => {
-  const { request, waitJob, base } = await fixture(t)
+  const { request, waitJob, base, store } = await fixture(t)
   const project = await request('/projects', 'POST', { name: '西瓜喵寒假', count: 8 }, 201)
   const route = '/projects/' + project.id
   await request(route + '/plan', 'PUT', { ...characterPlan(), name: '西瓜喵寒假' })
   await connectMockImage(t, request)
-  const portrait = await request(route + '/jobs', 'POST', { kind: 'portrait' }, 202)
+  const portrait = await confirmedJob(request, project.id, { kind: 'portrait' })
   await waitJob(project.id, portrait.job.id)
   await request(route + '/lock', 'POST', { locked: true })
 
@@ -123,7 +127,12 @@ test('微信模式将宫格与三项物料排在同一任务中，失败后可�
   )
   assert.equal((await estimate({ ...parameters, ids: ['01'] })).outputs, 1)
   assert.equal((await estimate({ ...parameters, wechatMaterialIds: [] })).outputs, 8)
-  const run = await request(route + '/jobs', 'POST', parameters, 202)
+  const run = await request(
+    route + '/jobs',
+    'POST',
+    { ...parameters, estimateId: planned.estimateId },
+    202,
+  )
   const partial = await waitJob(project.id, run.job.id)
   assert.equal(partial.job.status, 'partial', JSON.stringify(partial.job.items))
   assert.equal(partial.job.succeeded, 10)
@@ -155,12 +164,11 @@ test('微信模式将宫格与三项物料排在同一任务中，失败后可�
     retryEstimate.targets.map(({ id }) => id),
     ['cover'],
   )
-  const retry = await request(
-    route + '/jobs',
-    'POST',
-    { kind: 'materials', materialMode: 'wechat', ids: ['cover'] },
-    202,
-  )
+  const retry = await confirmedJob(request, project.id, {
+    kind: 'materials',
+    materialMode: 'wechat',
+    ids: ['cover'],
+  })
   const completed = await waitJob(project.id, retry.job.id)
   assert.equal(completed.job.status, 'completed', JSON.stringify(completed.job.items))
   assert.equal(completed.project.materials.banner.id, partial.project.materials.banner.id)
@@ -191,12 +199,11 @@ test('微信模式将宫格与三项物料排在同一任务中，失败后可�
 
   const duplicate = await request(route + '/copy', 'POST', { name: '第二套西瓜喵' }, 201)
   assert.equal(duplicate.wechatMode, true)
-  const duplicateJob = await request(
-    '/projects/' + duplicate.id + '/jobs',
-    'POST',
-    { kind: 'materials', materialMode: 'wechat', ids: ['cover'] },
-    202,
-  )
+  const duplicateJob = await confirmedJob(request, duplicate.id, {
+    kind: 'materials',
+    materialMode: 'wechat',
+    ids: ['cover'],
+  })
   const duplicateResult = await waitJob(duplicate.id, duplicateJob.job.id)
   assert.equal(duplicateResult.job.status, 'failed')
   assert.match(duplicateResult.job.items[0].error, /与「西瓜喵寒假」高度重复/)
@@ -216,7 +223,12 @@ test('微信模式将宫格与三项物料排在同一任务中，失败后可�
   const beforeThanks = await request(route + '/export-check?profile=wechat-static')
   assert.equal(beforeThanks.ready, true)
   assert.ok(beforeThanks.issues.some(({ path, blocking }) => path === 'thanks.png' && !blocking))
-  const thanks = await request(route + '/jobs', 'POST', options, 202)
+  const thanks = await request(
+    route + '/jobs',
+    'POST',
+    { ...options, estimateId: estimateThanks.estimateId },
+    202,
+  )
   const finished = await waitJob(project.id, thanks.job.id)
   assert.equal(finished.job.status, 'completed', JSON.stringify(finished.job.items))
   assert.equal(finished.project.materials.banner.id, completed.project.materials.banner.id)
@@ -257,6 +269,41 @@ test('微信模式将宫格与三项物料排在同一任务中，失败后可�
   const checkDeselected = await request(route + '/export-check?profile=wechat-static')
   assert.ok(checkDeselected.files.some(({ path }) => path === 'thanks.png'))
   assert.ok(!checkDeselected.files.some(({ path }) => path === 'thanks-guide.png'))
+
+  // Simulate a pre-upgrade album: its weak signature marked the summer banner current
+  // even after the theme changed. Only the saved prompt identifies the original theme.
+  const stored = store.getProject(project.id)
+  const oldPlan = structuredClone(stored.plan)
+  const originalBanner = stored.materials.banner.id
+  const legacyHash = createHash('sha256')
+    .update(JSON.stringify([oldPlan.character, oldPlan.style, oldPlan.textMode]))
+    .digest('hex')
+    .slice(0, 20)
+  for (const asset of [stored.materials.banner, ...stored.materialVersions.banner])
+    asset.signature = legacyHash
+  stored.plan = { ...oldPlan, introduction: '雪夜滑冰' }
+  await store.saveProject(stored)
+  const cold = await new Store(store.directory, { env: {} }).initialize()
+  const reopened = cold.getProject(project.id)
+  assert.equal(reopened.materials.banner.stale, true)
+  assert.ok(targetsFor(reopened, options).some(({ id }) => id === 'banner'))
+  const staleCheck = await validateExport(cold, reopened, { profile: 'wechat-static' })
+  assert.ok(staleCheck.issues.some((issue) => issue.path === 'banner.png' && issue.blocking))
+  await assert.rejects(createExport(cold, reopened, { profile: 'wechat-static' }), { status: 400 })
+  await cold.applyPlan(reopened, oldPlan)
+  assert.equal(reopened.materials.banner.id, originalBanner)
+  assert.equal(reopened.materials.banner.stale, false)
+  const keywordsOnly = structuredClone(oldPlan)
+  keywordsOnly.stickers[0].wechatKeyword = '好天气'
+  await cold.applyPlan(reopened, keywordsOnly)
+  assert.ok(!targetsFor(reopened, options).some(({ id }) => id === 'banner'))
+  const restoredZip = await JSZip.loadAsync(
+    (await createExport(cold, reopened, { profile: 'wechat-static' })).buffer,
+  )
+  assert.deepEqual(
+    await restoredZip.file('banner.png').async('nodebuffer'),
+    await zip.file('banner.png').async('nodebuffer'),
+  )
 })
 
 test('新建的纯文字微信专辑随整套表情生成必备物料，无须定妆或模型', async (t) => {
@@ -307,4 +354,19 @@ test('新建的纯文字微信专辑随整套表情生成必备物料，无须�
     [750, 560, false],
   )
   assert.ok(guide.sourcePngId)
+})
+
+test('微信插画横幅随主题及前六项构图更新，含义词不触发重绘', async () => {
+  const { materialSignature } = await import('../server/versions.mjs')
+  const { defaultPlan } = await import('../server/specs.mjs')
+  const plan = defaultPlan(8)
+  const sign = () => materialSignature(plan, 'banner', true)
+  const a = sign()
+  plan.stickers[0].wechatKeyword = '你好'
+  assert.equal(sign(), a)
+  plan.introduction = '雪夜滑冰'
+  assert.notEqual(sign(), a)
+  const b = sign()
+  plan.stickers[1].prompt = '围巾随风飘起'
+  assert.notEqual(sign(), b)
 })

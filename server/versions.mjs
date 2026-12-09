@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { WECHAT_APPRECIATION_IDS } from './specs.mjs'
+import { WECHAT_APPRECIATION_IDS, wechatThemeLines } from './specs.mjs'
 
 function signature(parts) {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 20)
@@ -48,6 +48,7 @@ function reconcileStickerGif(state, item) {
 }
 
 export function materialSignature(plan, id, wechat = false) {
+  if (wechat && id === 'banner') return signature([plan.textMode, ...wechatThemeLines(plan)])
   if (wechat && (id === 'cover' || id === 'icon'))
     return signature([
       plan.character,
@@ -76,6 +77,11 @@ export function matchesSticker(project, item, asset) {
 
 export function selectStickerVersion(project, item, version) {
   const state = project.stickers[item.id]
+  if (version.type === 'gif' && !matchesGif(state, item, version))
+    throw Object.assign(
+      new Error('这版 GIF 与当前底图或分镜不配套。请先恢复配套底图和分镜；当前版本已保留。'),
+      { status: 409 },
+    )
   if (version.type === 'gif') state.gif = version
   else state.png = version
   state.stale = Boolean(state.png && !matchesSticker(project, item, state.png))
@@ -131,7 +137,8 @@ export function migrateVersions(project) {
   for (const [id, asset] of Object.entries(project.materials)) {
     if (!asset.stale && project.selectedPortraitId) {
       asset.sourcePortraitId ??= project.selectedPortraitId
-      asset.signature ??= materialSignature(project.plan, id, asset.wechat)
+      if (!(id === 'banner' && asset.wechat && !asset.sourcePngId))
+        asset.signature ??= materialSignature(project.plan, id, asset.wechat)
     }
     const versions = (project.materialVersions[id] ??= [])
     if (!versions.some((version) => version.id === asset.id)) versions.push(asset)
@@ -173,11 +180,48 @@ export function textMaterialSource(project) {
   return validTextStickers(project)[0]
 }
 
+// Old banner hashes covered only the character and style. A recorded generation prompt
+// is evidence for its original theme; never bless an old banner using today's plan alone.
+export function reconcileWechatBanner(project) {
+  const current = project.materials.banner
+  if (!current?.wechat || current.sourcePngId) return false
+  const { plan } = project
+  const expected = materialSignature(plan, 'banner', true)
+  const legacy = signature([plan.character, plan.style, plan.textMode])
+  const theme = wechatThemeLines(plan).join('\n') + '\n'
+  const matches = (asset) => {
+    if (!asset.wechat || asset.sourcePngId || asset.sourcePortraitId !== project.selectedPortraitId)
+      return false
+    if (asset.signature === expected) return true
+    if (asset.signature && asset.signature !== legacy) return false
+    const firstLine = asset.prompt?.indexOf('\n') ?? -1
+    return firstLine >= 0 && asset.prompt.startsWith(theme, firstLine + 1)
+  }
+  const best = matches(current) ? current : project.materialVersions.banner?.findLast(matches)
+  const next = best ? { ...best, signature: expected, stale: false } : { ...current, stale: true }
+  if (
+    next.id === current.id &&
+    next.signature === current.signature &&
+    next.stale === Boolean(current.stale)
+  )
+    return false
+  project.materials.banner = next
+  return true
+}
+
 export function reconcileMaterials(project) {
   const textSources = new Set(
     project.plan.textMode === 'text-only' ? validTextStickers(project).map(({ id }) => id) : [],
   )
   for (const [id, versions] of Object.entries(project.materialVersions)) {
+    if (
+      id === 'banner' &&
+      project.materials.banner?.wechat &&
+      !project.materials.banner.sourcePngId
+    ) {
+      reconcileWechatBanner(project)
+      continue
+    }
     const matches = (asset) =>
       asset?.sourcePngId
         ? textSources.has(asset.sourcePngId)

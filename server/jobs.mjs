@@ -1,5 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import sharp from 'sharp'
+import { acceptsReferenceImages } from '../shared/image-capabilities.mjs'
 import { MATERIAL_SPECS, selectedAppreciationIds } from './specs.mjs'
 import {
   composeLocalWechatMaterial,
@@ -91,7 +92,31 @@ export function targetsFor(project, parameters) {
   return targets
 }
 
-export function estimateJob(project, parameters, settings) {
+// Quotes can be recomputed without storing drafts or exposing provider keys/extra parameters.
+// Restarting the service invalidates an open quote, not the saved job or its completed items.
+const quoteKey = randomBytes(32)
+
+function executionMode(parameters, batchMode, stickerCount, calls) {
+  if (!calls) return '本地处理'
+  if (parameters.kind === 'portrait') return '角色定妆'
+  if (parameters.kind === 'stickers')
+    return batchMode === 'grid' && stickerCount > 1 ? '宫格生图' : '逐张生图'
+  if (parameters.kind === 'materials')
+    return parameters.materialMode === 'wechat' ? '微信物料生图' : 'AI 物料生图'
+  const modes = { ai: 'AI 逐帧', storyboard: 'AI 动作分镜', native: '原生 GIF' }
+  return `${modes[parameters.gifMode]} · ${parameters.frames} 帧`
+}
+
+export class EstimateConflict extends Error {
+  constructor(estimate, missing = false) {
+    super(missing ? '请先查看并确认本次模型调用估算。' : '估算已变化，请核对新的估算后再确认。')
+    this.status = 409
+    this.code = missing ? 'estimate_required' : 'estimate_changed'
+    this.estimate = estimate
+  }
+}
+
+export function estimateJob(project, parameters, settings, resumeOf) {
   const targets = targetsFor(project, parameters)
   const attached = targets.filter(({ kind }) => kind === 'materials').length
   const stickerCount = targets.length - attached
@@ -125,22 +150,54 @@ export function estimateJob(project, parameters, settings) {
     parameters.autoPlan
       ? 1
       : 0
-  return {
+  const native = parameters.kind === 'gif' && parameters.gifMode === 'native'
+  const imageEndpoint = native ? settings.gif.endpoint : settings.image.baseUrl
+  const referenceUnavailable =
+    parameters.kind === 'gif' &&
+    ['ai', 'storyboard'].includes(parameters.gifMode) &&
+    !acceptsReferenceImages(settings.image)
+  const estimate = {
     targets,
     calls,
     materialCalls,
     planningCalls,
-    needsImageConnection:
-      calls > 0 &&
-      !supportsDrawing(
-        settings,
-        parameters.kind === 'gif' && parameters.gifMode === 'native'
-          ? settings.gif.endpoint
-          : settings.image.baseUrl,
-      ),
-    model: settings.image.model,
+    needsImageConnection: calls > 0 && !supportsDrawing(settings, imageEndpoint),
+    referenceUnavailable,
+    model: calls ? settings.image.model : '本地处理',
+    planningModel: planningCalls ? settings.chat.model : null,
+    connection: calls
+      ? [
+          URL.parse(imageEndpoint)?.origin,
+          native ? '原生 GIF' : settings.image.protocol,
+          ...(!native && settings.image.protocol === 'images'
+            ? [settings.image.size, settings.image.quality]
+            : []),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : null,
+    mode: executionMode(parameters, settings.image.batchMode, stickerCount, calls),
+    planRevision: project.planRevision,
     outputs: targets.length,
   }
+  const estimateId = createHmac('sha256', quoteKey)
+    .update(
+      JSON.stringify([
+        project.id,
+        resumeOf ?? null,
+        project.selectedPortraitId,
+        parameters,
+        estimate,
+        calls ? project.references.map(({ id }) => id) : null,
+        parameters.kind === 'gif' ? targets.map(({ id }) => project.stickers[id]?.png?.id) : null,
+        calls || planningCalls ? settings.proxyUrl : null,
+        calls ? settings.image : null,
+        planningCalls ? settings.chat : null,
+        native ? imageEndpoint : null,
+      ]),
+    )
+    .digest('base64url')
+  return { ...estimate, estimateId }
 }
 
 function requireReady(project, parameters, store) {
@@ -165,6 +222,10 @@ function requireReady(project, parameters, store) {
     throw Object.assign(new Error('请先在角色定妆页选择并锁定一个角色版本。'), { status: 400 })
   if (parameters.kind === 'gif') {
     const targets = targetsFor(project, parameters)
+    if (parameters.gifMode === 'ai' && !acceptsReferenceImages(store.settings.image))
+      throw Object.assign(new Error('AI 逐帧需要参考图编辑。请开启编辑，或选择本地预览动效。'), {
+        status: 400,
+      })
     if (parameters.gifMode === 'storyboard') {
       if (!supportsStoryboard(store.settings))
         throw Object.assign(new Error('AI 动作分镜需要配置生图模型并启用参考图编辑。'), {
@@ -205,14 +266,16 @@ export class JobRunner {
     this.running = false
   }
 
-  async create(project, parameters, resumeOf) {
+  async create(project, parameters, { estimateId, resumeOf } = {}) {
     if (project.jobs.some((job) => ['queued', 'running'].includes(job.status)))
       throw Object.assign(new Error('这份作品有任务正在进行，请等它完成或先取消。'), {
         status: 409,
       })
-    requireReady(project, parameters, this.store)
     const settings = structuredClone(this.store.settings)
-    const estimate = estimateJob(project, parameters, settings)
+    const estimate = estimateJob(project, parameters, settings, resumeOf)
+    if (estimateId !== undefined && estimateId !== estimate.estimateId)
+      throw new EstimateConflict(estimate)
+    requireReady(project, parameters, this.store)
     if (!estimate.targets.length)
       throw Object.assign(new Error('没有待生成的项目。可选择一张表情或物料重新生成。'), {
         status: 400,
@@ -224,6 +287,8 @@ export class JobRunner {
       throw Object.assign(new Error('请在「模型连接」配置生图服务。'), {
         status: 400,
       })
+    if ((estimate.calls || estimate.planningCalls) && estimateId === undefined)
+      throw new EstimateConflict(estimate, true)
     const job = {
       id: randomUUID(),
       projectId: project.id,
@@ -237,13 +302,24 @@ export class JobRunner {
       progress: 0,
       succeeded: 0,
       calls: 0,
+      ...(estimateId !== undefined && { estimateId }),
       estimatedCalls: estimate.calls + estimate.planningCalls,
-      model: estimate.calls ? settings.image.model : '本地处理',
+      estimatedMode: estimate.mode,
+      model: estimate.model,
       items: estimate.targets.map((target) => ({ ...target, status: 'queued' })),
       createdAt: new Date().toISOString(),
     }
-    project.jobs.unshift(job)
     const controller = new AbortController()
+    const context = {
+      project,
+      job,
+      settings,
+      plan: structuredClone(project.plan),
+      portrait: this.store.activePortrait(project),
+      references: [...project.references],
+      controller,
+    }
+    project.jobs.unshift(job)
     this.controllers.set(job.id, controller)
     const write = this.store.saveProject(project)
     this.pendingWrites.set(job.id, write)
@@ -256,32 +332,20 @@ export class JobRunner {
     } finally {
       this.pendingWrites.delete(job.id)
     }
-    this.queue.push({
-      project,
-      job,
-      settings,
-      plan: structuredClone(project.plan),
-      portrait: this.store.activePortrait(project),
-      references: [...project.references],
-      controller,
-    })
+    this.queue.push(context)
     setImmediate(() => {
       void this.drain()
     })
     return job
   }
 
-  async resume(project, id, ensureIdle) {
+  resumePlan(project, id) {
     const index = project.jobs.findIndex((job) => job.id === id)
     const job = project.jobs[index]
     if (!job?.interrupted)
       throw Object.assign(new Error('找不到可续跑的中断任务。'), { status: 404 })
     const existing = project.jobs.find((candidate) => candidate.resumeOf === id)
-    if (existing) {
-      await this.pendingWrites.get(existing.id)
-      return existing
-    }
-    ensureIdle(project)
+    if (existing) return { existing }
     if (
       (job.planRevision !== undefined && job.planRevision !== project.planRevision) ||
       (job.portraitId !== undefined && job.portraitId !== project.selectedPortraitId)
@@ -308,7 +372,23 @@ export class JobRunner {
             ids: job.kind === 'portrait' ? undefined : primary,
             ...(job.kind === 'stickers' && { wechatMaterialIds: materials }),
           }
-    return this.create(project, jobSchema.parse(parameters), id)
+    return { parameters: jobSchema.parse(parameters) }
+  }
+
+  estimateResume(project, id) {
+    const { existing, parameters } = this.resumePlan(project, id)
+    if (existing) throw Object.assign(new Error('该中断任务已有续跑记录。'), { status: 409 })
+    return estimateJob(project, parameters, this.store.settings, id)
+  }
+
+  async resume(project, id, ensureIdle, estimateId) {
+    const { existing, parameters } = this.resumePlan(project, id)
+    if (existing) {
+      await this.pendingWrites.get(existing.id)
+      return existing
+    }
+    ensureIdle(project)
+    return this.create(project, parameters, { estimateId, resumeOf: id })
   }
 
   async cancel(project, id) {
@@ -497,7 +577,8 @@ export class JobRunner {
     }
     if (job.kind === 'gif') {
       const sticker = plan.stickers.find((candidate) => candidate.id === item.id)
-      const source = await readStickerArtwork(this.store, project, project.stickers[item.id].png)
+      const sourcePng = project.stickers[item.id].png
+      const source = await readStickerArtwork(this.store, project, sourcePng)
       const signal = context.controller.signal
       const onUsage = async (record) => {
         project.usage.unshift({ ...record, id: randomUUID(), jobId: job.id })
@@ -550,7 +631,9 @@ export class JobRunner {
       asset.inspection = await checkImage(gif, 240, 240, { gif: true })
       asset.frames = actualFrames
       asset.bakedCaption = false
-      asset.sourcePngId = project.stickers[item.id].png.id
+      if (sourcePng.fixedCaption)
+        asset.fixedCaption = parameters.gifMode === 'motion' ? sourcePng.fixedCaption : 'unknown'
+      asset.sourcePngId = sourcePng.id
       if (parameters.gifMode !== 'motion') asset.animationSignature = animationSignature(animation)
       if (storyboard) {
         asset.storyboard = await this.store.asset(

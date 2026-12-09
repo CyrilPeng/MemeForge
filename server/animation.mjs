@@ -8,12 +8,10 @@ import {
 } from './images.mjs'
 import { designStickerAnimations, generateImage, generateNativeGif } from './providers.mjs'
 import { supportsDrawing, supportsPlanning } from './schemas.mjs'
+import { acceptsReferenceImages } from '../shared/image-capabilities.mjs'
 
 export function supportsStoryboard(settings) {
-  return (
-    supportsDrawing(settings) &&
-    (settings.image.protocol !== 'images' || settings.image.supportsEdits)
-  )
+  return supportsDrawing(settings) && acceptsReferenceImages(settings.image)
 }
 
 export async function planStickerAnimation({
@@ -151,6 +149,8 @@ export async function renderStickerGif({
     await onStage?.('encoding')
     return normalizeNativeGif(native, caption, textMode)
   }
+  if (!acceptsReferenceImages(settings.image))
+    throw new Error('AI 逐帧需要参考图编辑，请在模型连接中开启编辑。')
   await onStage?.('drawing')
   const frames = []
   for (let index = 0; index < options.frames; index++) {

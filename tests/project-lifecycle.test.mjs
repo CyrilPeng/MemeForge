@@ -51,15 +51,22 @@ test('作品副本拥有独立的素材，回收站和清空状态经重启保�
   assert.deepEqual(empty.listProjects({ trash: true }), [])
 })
 
-test('进度接口只返回作品版本，随保存前进', async (t) => {
+test('进度接口只返回版本和规划状态，保存后版本前进', async (t) => {
   const { request } = await fixture(t)
   const project = await request('/projects', 'POST', { name: '进度', count: 8 }, 201)
   const route = '/projects/' + project.id
-  assert.deepEqual(await request(route + '/progress'), { revision: project.revision })
+  assert.deepEqual(await request(route + '/progress'), {
+    revision: project.revision,
+    chatting: false,
+  })
   const saved = await request(route + '/plan', 'PUT', { ...project.plan, name: '进度二' }, 200, {
     'If-Match': '"' + project.planRevision + '"',
   })
-  assert.equal((await request(route + '/progress')).revision, saved.revision)
+  assert.ok(saved.revision > project.revision)
+  assert.deepEqual(await request(route + '/progress'), {
+    revision: saved.revision,
+    chatting: false,
+  })
 })
 
 test('参考图上传不改变清单版本，过期的清单保存会保留另一页的更新', async (t) => {

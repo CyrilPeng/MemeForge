@@ -44,18 +44,26 @@ export default function StickerDetail({
   const [showDownloadOptions, setShowDownloadOptions] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [savingCaptions, setSavingCaptions] = useState(false)
-  const plan = project.plan.stickers.find((item) => item.id === stickerId)!
+  const plan = project.plan.stickers.find((item) => item.id === stickerId)
+  if (!plan) return null
+  const downloadName = stickerDownloadName(plan)
   const state = project.stickers[stickerId]
   const visibleFormat = format === 'gif' && state?.gif && !state.gifStale ? 'gif' : 'png'
   const asset = visibleFormat === 'gif' ? state.gif : state?.png
   const canGenerate = project.characterLocked || project.plan.textMode === 'text-only'
   const captions = captionDraft ?? captionSettings(project, stickerId)
-  const downloadUrl = stickerDownloadUrl(project.id, stickerId, visibleFormat, captionDraft)
+  const downloadUrl = stickerDownloadUrl(
+    project.id,
+    stickerId,
+    visibleFormat,
+    captionDraft,
+    project.revision,
+  )
   async function download() {
     setDownloading(true)
     setError('')
     try {
-      await downloadFile(downloadUrl, `${stickerDownloadName(plan)}.${visibleFormat}`)
+      await downloadFile(downloadUrl, `${downloadName}.${visibleFormat}`)
     } catch (failure) {
       setError((failure as Error).message)
     } finally {
@@ -78,11 +86,12 @@ export default function StickerDetail({
       setSavingCaptions(false)
     }
   }
-  async function restore(version: Asset) {
+  async function restore(version: Asset & { type: string }) {
     setRestoring(true)
     setError('')
     try {
       await onRestore(version)
+      setFormat(version.type === 'gif' ? 'gif' : 'png')
     } catch (failure) {
       setError((failure as Error).message)
     } finally {
@@ -142,7 +151,13 @@ export default function StickerDetail({
           {asset.demo ? ' · 演示素材' : ''}
         </p>
       )}
-      {asset && project.plan.textMode !== 'text-only' && (
+      {asset?.fixedCaption && (
+        <p className="field-note">
+          {asset.fixedCaption === 'fixed' ? '字幕已嵌入导入的成品。' : '这份成品的字幕来源不明。'}
+          下载将保留原图；若要编辑字幕，请换入无字原稿或恢复完整工程。
+        </p>
+      )}
+      {asset && !asset.fixedCaption && project.plan.textMode !== 'text-only' && (
         <details
           className="download-options"
           onToggle={(event) => setShowDownloadOptions(event.currentTarget.open)}
@@ -229,6 +244,7 @@ export default function StickerDetail({
         <StickerRepair
           key={state?.repairSource?.asset.id}
           source={state?.repairSource}
+          applied={!state?.stale ? state?.png?.repairSource : undefined}
           disabled={busy || restoring || !project.characterLocked}
           onSubmit={async (repair) => {
             await onRepair(repair)
@@ -260,7 +276,12 @@ export default function StickerDetail({
             {state.versions.map((version, index) => (
               <button
                 key={version.id}
-                disabled={busy || restoring || version.id === asset?.id}
+                disabled={
+                  busy ||
+                  restoring ||
+                  version.id === asset?.id ||
+                  (version.type === 'gif' && version.sourcePngId !== state.png?.id)
+                }
                 onClick={() => void restore(version)}
               >
                 <img
@@ -270,6 +291,9 @@ export default function StickerDetail({
                 />
                 <span>
                   v{index + 1} · {version.type.toUpperCase()}
+                  {version.type === 'gif' &&
+                    version.sourcePngId !== state.png?.id &&
+                    ' · 须先恢复配套底图'}
                 </span>
                 {version.id === asset?.id && <Check aria-hidden="true" size={13} />}
               </button>

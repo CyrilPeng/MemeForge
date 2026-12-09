@@ -1,0 +1,325 @@
+import assert from 'node:assert/strict'
+import { route, received } from './workspace-cases.mjs'
+
+function drawerFocus() {
+  const dialog = document.querySelector('dialog.navigation-dialog[open]')
+  if (!dialog) return null
+  const buttons = [...dialog.querySelectorAll('button:not(:disabled), a[href]')].filter(
+    (b) => b.tabIndex >= 0 && b.getClientRects().length,
+  )
+  return { at: buttons.indexOf(document.activeElement), count: buttons.length }
+}
+
+async function mobile(fx) {
+  const p = await fx.tab(fx.a, true)
+  // Initial values are recorded before focusing a field or scrolling any element into view.
+  await p.evaluate(() => document.fonts.ready.then(() => true))
+  await p.frames()
+  const view = await p.evaluate(() => {
+    const heading = document.querySelector('.workspace-title h1').getBoundingClientRect()
+    return {
+      width: innerWidth,
+      height: innerHeight,
+      contentWidth: document.documentElement.scrollWidth,
+      y: scrollY,
+      headingTop: heading.top,
+      headingBottom: heading.bottom,
+      chatTop: document.querySelector('.chat-panel').getBoundingClientRect().top,
+      history: document.querySelectorAll('.messages .message').length,
+    }
+  })
+  assert.deepEqual([view.width, view.height], [390, 844])
+  assert.ok(view.history >= 8, '夹具须加载足够长的真实对话')
+  assert.ok(view.contentWidth <= 391 && view.y <= 1, JSON.stringify(view))
+  assert.ok(
+    view.headingTop >= 0 && view.headingBottom < view.height && view.chatTop > view.headingBottom,
+    JSON.stringify(view),
+  )
+  const menu = '.mobile-menu[aria-label="打开导航"]'
+  async function open() {
+    await p.click(menu)
+    await p.wait(
+      '抽屉打开、获得焦点并展开触发器',
+      () =>
+        document.querySelector('.mobile-menu')?.getAttribute('aria-expanded') === 'true' &&
+        !!document.activeElement?.closest('dialog.navigation-dialog[open] .sidebar.mobile-open') &&
+        !!document.querySelector('.sidebar.mobile-open [aria-label="收起导航"]'),
+    )
+  }
+  async function closed() {
+    await p.wait(
+      '抽屉已关闭，焦点返回原菜单按钮',
+      () =>
+        !document.querySelector('dialog.navigation-dialog[open], .sidebar.mobile-open') &&
+        document.activeElement === document.querySelector('.mobile-menu') &&
+        document.activeElement.getAttribute('aria-expanded') === 'false',
+    )
+  }
+  await open()
+  const initial = await p.evaluate(drawerFocus)
+  assert.ok(initial?.at >= 0 && initial.count >= 2)
+  let pos = initial.at
+  for (const backwards of [true, false]) {
+    for (let i = 0; i < initial.count; i++) {
+      await p.key('Tab', backwards)
+      pos = (pos + initial.count + (backwards ? -1 : 1)) % initial.count
+      assert.deepEqual(
+        await p.evaluate(drawerFocus),
+        { at: pos, count: initial.count },
+        '抽屉焦点失序或逸出',
+      )
+    }
+    assert.equal(pos, initial.at)
+  }
+  await p.key('Escape')
+  await closed()
+  await open()
+  // The scrim spans the viewport; its center is covered by the drawer on narrow devices.
+  const outside = await p.wait('遮罩可点击', () => {
+    const x = innerWidth - 8,
+      y = innerHeight / 2
+    return document.elementFromPoint(x, y)?.matches('.sidebar-scrim') && [x, y]
+  })
+  await p.point(...outside)
+  await closed()
+  return '390×844；首屏 scrollY=' + view.y + '；双向遍历 ' + initial.count + ' 个焦点'
+}
+
+async function ime(fx) {
+  const p = await fx.tab()
+  const chat = route(fx.a, '/chat'),
+    selector = '#chat-message'
+  await p.type(selector, '想要')
+  await p.evaluate(() => {
+    const el = document.querySelector('#chat-message')
+    const trace = (window.__workspaceIme = { started: false, candidate: null, enter: null })
+    el.addEventListener(
+      'compositionstart',
+      (e) => {
+        trace.started = e.isTrusted
+      },
+      { once: true },
+    )
+    // Chromium may mark compositionend from CDP insertText untrusted even when the candidate is committed.
+    el.addEventListener(
+      'compositionend',
+      (e) => {
+        trace.candidate = e.data
+      },
+      { once: true },
+    )
+    window.addEventListener('keydown', (e) => {
+      if (e.target === el && e.key === 'Enter')
+        trace.enter = {
+          code: e.keyCode,
+          composing: e.isComposing,
+          trusted: e.isTrusted,
+          consumed: e.defaultPrevented,
+        }
+    })
+  })
+  await p.cmd('Input.imeSetComposition', { text: 'xiao', selectionStart: 4, selectionEnd: 4 })
+  await p.wait(
+    '真实组合开始，临时拼音尚未上屏',
+    () =>
+      window.__workspaceIme.started &&
+      document.querySelector('#chat-message').value === '想要xiao' &&
+      !document.querySelector('.send-button').disabled,
+  )
+  // rawKeyDown lets the browser deliver a real Enter without injecting a line break as text.
+  async function rawEnter(code, composing) {
+    for (const type of ['rawKeyDown', 'keyUp'])
+      await p.cmd('Input.dispatchKeyEvent', {
+        type,
+        key: 'Enter',
+        code: 'Enter',
+        windowsVirtualKeyCode: code,
+        nativeVirtualKeyCode: code,
+      })
+    assert.deepEqual(
+      await p.evaluate(() => window.__workspaceIme.enter),
+      { code, composing, trusted: true, consumed: false },
+      '输入法确认键应留给输入法处理',
+    )
+  }
+  await rawEnter(13, true)
+  await p.cmd('Input.insertText', { text: '小柴' })
+  await p.wait(
+    '候选词替换拼音并结束组合',
+    () =>
+      window.__workspaceIme.candidate === '小柴' &&
+      document.querySelector('#chat-message').value === '想要小柴',
+  )
+  await rawEnter(229, false)
+  await p.key('Enter', true)
+  await p.wait(
+    'Shift+Enter 仅换行',
+    () => document.querySelector('#chat-message').value === '想要小柴\n',
+  )
+  await p.cmd('Input.insertText', { text: '收尾' })
+  const message = '想要小柴\n收尾'
+  assert.equal(await p.evaluate(() => document.querySelector('#chat-message').value), message)
+  assert.equal(fx.events.filter((e) => e.route === chat && e.phase === 'start').length, 0)
+  assert.deepEqual(fx.calls, [])
+  const request = fx.chat(message),
+    mark = p.responses.length
+  await p.key('Enter')
+  await request.entered()
+  request.release()
+  await received(p, mark, chat)
+  await p.wait(
+    '普通 Enter 只发送一次已上屏的完整消息',
+    (s) =>
+      [...document.querySelectorAll('.message.user p')].filter((n) => n.textContent === s)
+        .length === 1 &&
+      document.querySelectorAll('.message.assistant .message-content').length === 1,
+    message,
+  )
+  assert.deepEqual(
+    fx.get(fx.a).messages.map((m) => m.content),
+    [message, request.reply],
+  )
+}
+
+const dialog = 'dialog[open]'
+const chatModel = dialog + ' input[placeholder="gpt-4.1"]'
+const imageModel = dialog + ' input[placeholder="gpt-image-1"]'
+async function openSettings(p) {
+  await p.front()
+  await p.click('.model-status')
+  await p.wait(
+    '两个模型设置项已显示',
+    (c, i) => !!document.querySelector(c) && !!document.querySelector(i),
+    chatModel,
+    imageModel,
+  )
+}
+async function saveSettings(p, status = 200) {
+  const mark = p.responses.length
+  await p.click(dialog + ' .modal-footer button', '保存连接')
+  await received(p, mark, '/api/settings', status)
+  if (status === 200)
+    await p.wait('保存设置后关闭弹窗', () => !document.querySelector('dialog[open]'))
+}
+async function settingsMerge(fx) {
+  const first = await fx.tab(),
+    second = await fx.tab()
+  await openSettings(first)
+  await openSettings(second)
+  await second.type(imageModel, '乙的生图模型')
+  await first.front()
+  await first.type(chatModel, '甲的对话模型')
+  await saveSettings(first)
+  await second.front()
+  await saveSettings(second)
+  const saved = await fx.api('/api/settings')
+  assert.equal(saved.chat.model, '甲的对话模型')
+  assert.equal(saved.image.model, '乙的生图模型')
+  // A typed but never submitted key belongs to its original origin only.
+  await openSettings(second)
+  const secret = dialog + ' .provider-card input[type=password]'
+  await second.type(secret, 'only-a-local-fixture')
+  await second.type(dialog + ' .provider-card input[type=url]', fx.origin)
+  await second.wait(
+    '改为另一回环端口后，原服务密钥输入立即清空',
+    (s) => document.querySelector(s).value === '',
+    secret,
+  )
+  await second.key('Escape')
+  assert.equal((await fx.api('/api/settings')).chat.hasApiKey, false)
+}
+function settingsConflict(keep) {
+  return async (fx) => {
+    const first = await fx.tab(),
+      second = await fx.tab()
+    await openSettings(first)
+    await openSettings(second)
+    await second.type(chatModel, '乙的冲突值')
+    await second.type(imageModel, '不冲突的编辑')
+    await first.front()
+    await first.type(chatModel, '他处保存的新值')
+    await saveSettings(first)
+    await second.front()
+    await saveSettings(second, 409)
+    await second.wait(
+      '冲突提示给出已保存值并标明冲突字段',
+      (s) =>
+        document
+          .querySelector('dialog[open] [role=alert]')
+          ?.textContent.includes('他处保存的新值') &&
+        document.querySelector(s).getAttribute('aria-invalid') === 'true',
+      chatModel,
+    )
+    const expected = keep ? '乙的冲突值' : '他处保存的新值'
+    const writes = () =>
+      fx.events.filter(
+        (e) => e.route === '/api/settings' && e.method === 'PUT' && e.phase === 'start',
+      ).length
+    const previous = writes()
+    await second.click(dialog + ' [role=alert] button', keep ? '保留我的修改' : '采用最新值')
+    await second.wait(
+      '选择版本后仍保留不冲突的编辑',
+      (c, i, v) =>
+        document.querySelector(c)?.value === v &&
+        document.querySelector(i)?.value === '不冲突的编辑' &&
+        !document.querySelector(c)?.disabled,
+      chatModel,
+      imageModel,
+      expected,
+    )
+    assert.equal(writes(), previous, '选择冲突版本不应隐式保存')
+    const before = await fx.api('/api/settings')
+    assert.equal(before.chat.model, '他处保存的新值')
+    assert.equal(before.image.model, 'image-fixture')
+    await saveSettings(second)
+    const saved = await fx.api('/api/settings')
+    assert.equal(saved.chat.model, expected)
+    assert.equal(saved.image.model, '不冲突的编辑')
+  }
+}
+
+async function staleEstimate(fx) {
+  const p = await fx.tab(),
+    a = fx.a
+  await p.click('.workflow-steps button', '静态表情')
+  const mark = p.responses.length
+  await p.click('.gallery-heading button', '生成 16 张表情')
+  await received(p, mark, route(a, '/estimate'))
+  await p.wait('第一份估算显示 16 项', () =>
+    document.querySelector('dialog[open]')?.textContent.includes('16 项素材'),
+  )
+  const current = await fx.api(route(a))
+  await fx.api(route(a, '/plan'), 'PUT', {
+    ...current.plan,
+    count: 8,
+    stickers: current.plan.stickers.slice(0, 8),
+  })
+  const jobs = route(a, '/jobs')
+  const stale = p.responses.length
+  await p.click(dialog + ' .modal-footer button', '确认生成')
+  await received(p, stale, jobs, 409)
+  await p.wait('409 后同时呈现原估算与新估算', () => {
+    const text = document.querySelector('dialog[open] [role=alert]')?.textContent || ''
+    return /原估算：\s*16 项/u.test(text) && /新估算：\s*8 项/u.test(text)
+  })
+  assert.equal(fx.get(a).jobs.length, 0)
+  assert.equal(fx.events.filter((e) => e.route === jobs && e.phase === 'start').length, 1)
+  const accepted = p.responses.length
+  await p.click(dialog + ' .modal-footer button', '按新估算确认生成')
+  await received(p, accepted, jobs, 202)
+  await p.wait('用户二次确认后关闭弹窗', () => !document.querySelector('dialog[open]'))
+  const queued = fx.get(a).jobs
+  assert.equal(queued.length, 1)
+  assert.equal(queued[0].total, 8)
+  assert.ok(queued[0].estimateId)
+  assert.equal(queued[0].estimatedCalls, 0, '测试仅运行临时纯文字任务')
+}
+
+export const interfaceCases = {
+  mobile,
+  ime,
+  'settings-merge': settingsMerge,
+  'settings-keep': settingsConflict(true),
+  'settings-latest': settingsConflict(false),
+  'estimate-stale': staleEstimate,
+}

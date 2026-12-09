@@ -63,6 +63,9 @@ export function registerProjects(app, context) {
     }))
   }
   app.get('/api/projects', (_request, response) => response.json(projectSummaries()))
+  app.get('/api/projects/unavailable', (_request, response) =>
+    response.json([...store.unavailable]),
+  )
   app.get('/api/projects/trash', (_request, response) =>
     response.json(projectSummaries({ trash: true })),
   )
@@ -84,7 +87,7 @@ export function registerProjects(app, context) {
   })
   app.get('/api/projects/:id/progress', (request, response) => {
     const project = store.getProject(request.params.id)
-    response.json({ revision: project.revision })
+    response.json({ revision: project.revision, chatting: chatting.has(project.id) })
   })
   app.post(
     '/api/project-backups',
@@ -243,21 +246,26 @@ export function registerProjects(app, context) {
     const settings = structuredClone(store.settings)
     if (!supportsPlanning(settings))
       return response.status(400).json({ error: '请在「模型连接」配置 LLM 后开始规划。' })
-    chatting.add(project.id)
-    const history = project.messages.map((item) => ({ ...item }))
-    project.messages.push({
+    const history = [...project.messages]
+    const userMessage = {
       id: randomUUID(),
       role: 'user',
       content: message,
       createdAt: new Date().toISOString(),
-    })
-    await store.saveProject(project)
+    }
+    let userSaved = false
     const controller = new AbortController()
     const onClose = () => {
       if (!response.writableEnded) controller.abort()
     }
     response.on('close', onClose)
+    chatting.add(project.id)
     try {
+      // Publish the new message in memory only after its first write succeeds.
+      const updated = { ...project, messages: [...history, userMessage] }
+      await store.saveProject(updated)
+      Object.assign(project, updated)
+      userSaved = true
       const references = []
       for (const asset of project.references)
         references.push({ bytes: await store.readAsset(project.id, asset) })
@@ -283,6 +291,7 @@ export function registerProjects(app, context) {
       await store.saveProject(project)
       response.json(project)
     } catch (error) {
+      if (!userSaved) throw error
       project.messages.push({
         id: randomUUID(),
         role: 'assistant',

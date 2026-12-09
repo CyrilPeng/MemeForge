@@ -14,6 +14,19 @@ import { renderStickerDownload } from './captions.mjs'
 
 export const WECHAT_STICKER_LIMIT = 500
 
+export async function exportProject(store, id, revision) {
+  const current = store.getProject(id)
+  if (revision === undefined) return structuredClone(current)
+  // The in-memory project may already contain an edit whose atomic write is still pending.
+  // Serve only the committed revision, whose asset filenames are immutable.
+  const snapshot = await store.readJson('projects/' + current.id + '/project.json', null)
+  if (!snapshot || snapshot.trashedAt || String(snapshot.revision) !== revision)
+    throw Object.assign(new Error('作品已更新。请载入最新版本并重新检查预览，再确认下载。'), {
+      status: 412,
+    })
+  return snapshot
+}
+
 async function prepareExport(
   store,
   project,
@@ -96,6 +109,9 @@ async function prepareExport(
   for (const item of stickers) {
     signal?.throwIfAborted()
     const { id, label } = item
+    const captionEnabled =
+      project.plan.textMode !== 'text-only' &&
+      (captions?.enabled ?? captionSettings(project, id).enabled)
     const name = stickerDownloadName(item)
     const stem = wechat ? id : name
     const state = project.stickers[id]
@@ -127,6 +143,7 @@ async function prepareExport(
         limit: wechat ? WECHAT_STICKER_LIMIT : undefined,
         name,
       })
+      files.at(-1).captionLayer = asset.fixedCaption ?? (captionEnabled ? 'fixed' : 'editable')
       entry.main.push(main)
       if (!files.at(-1).transparent || state.png?.artworkInfo?.opaque)
         issue(main, '建议使用干净的透明背景。', false)
@@ -159,6 +176,8 @@ async function prepareExport(
       try {
         const bytes = await renderStickerDownload(store, project, item, state.gif, 'gif', captions)
         await append(gif, bytes, 240, 240, { gif: true, name })
+        files.at(-1).captionLayer =
+          state.gif.fixedCaption ?? (captionEnabled ? 'fixed' : 'editable')
         entry.main.push(gif)
       } catch (error) {
         omittedGifs.push({ path: gif, message: error.message })
@@ -195,6 +214,7 @@ async function prepareExport(
   return {
     content,
     validation: {
+      revision: project.revision,
       ready: !issues.some((item) => item.blocking),
       completed: files.filter(
         (file) => file.path.startsWith('main/') && file.format === (animated ? 'gif' : 'png'),
@@ -234,21 +254,33 @@ export async function createExport(store, project, options = {}) {
   const zip = new JSZip()
   for (const [name, bytes] of content) zip.file(name, bytes)
   const { plan, isDemo } = snapshot
-  zip.file('introduction.txt', plan.introduction || '')
+  const subset = Boolean(options.ids)
+  const selectedIds = new Set(options.ids)
+  if (!subset) zip.file('introduction.txt', plan.introduction || '')
   zip.file(
     'manifest.json',
     JSON.stringify(
       {
-        schemaVersion: 2,
+        schemaVersion: subset ? 3 : 2,
         name: plan.name,
         exportedAt: new Date().toISOString(),
         demo: isDemo,
-        wechatMode: snapshot.wechatMode,
-        wechatAppreciationIds: selectedAppreciationIds(snapshot),
+        ...(!subset && {
+          wechatMode: snapshot.wechatMode,
+          wechatAppreciationIds: selectedAppreciationIds(snapshot),
+        }),
         expectedCount: validation.expected,
         exportedCount: validation.completed,
         partial: !validation.ready || validation.omittedGifs.length > 0,
-        plan,
+        plan: subset
+          ? {
+              name: plan.name,
+              textMode: plan.textMode,
+              stickers: plan.stickers
+                .filter(({ id }) => selectedIds.has(id))
+                .map(({ id, label, caption }) => ({ id, label, caption })),
+            }
+          : plan,
         ...validation,
       },
       null,

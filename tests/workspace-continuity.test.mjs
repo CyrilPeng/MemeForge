@@ -7,7 +7,7 @@ import test from 'node:test'
 import JSZip from 'jszip'
 import sharp from 'sharp'
 import { createApp } from '../server/index.mjs'
-import { encodeGif } from '../server/images.mjs'
+import { editStickerGif, encodeGif } from '../server/images.mjs'
 import { jobSchema } from '../server/schemas.mjs'
 import { projectAssets } from '../server/store.mjs'
 import { fixture, listen } from './helpers.mjs'
@@ -281,4 +281,142 @@ test('工程包保留版本和原稿，导入前验证素材且排除本机配�
   assert.equal(rejected.status, 400)
   assert.equal((await request('/projects')).length, 2)
   assert.deepEqual(await fs.readdir(path.join(store.directory, 'projects')), before)
+})
+
+test('只改动图帧时长保留调色板、像素和有限／无限循环', async () => {
+  const frames = await Promise.all(
+    ['#212121', '#2e2e2e'].map((background) =>
+      sharp({ create: { width: 240, height: 240, channels: 4, background } })
+        .png()
+        .toBuffer(),
+    ),
+  )
+  for (const loop of [0, 1, 3]) {
+    const original = await encodeGif(frames, [110, 130], { loop })
+    const old = await sharp(original, { animated: true }).metadata()
+    assert.equal(old.loop, loop)
+    const updated = await editStickerGif(original, { delays: [230, 140] })
+    const next = await sharp(updated, { animated: true }).metadata()
+    assert.equal(next.loop, loop)
+    assert.deepEqual(next.delay, [230, 140])
+    assert.deepEqual(
+      await sharp(updated, { animated: true }).raw().toBuffer(),
+      await sharp(original, { animated: true }).raw().toBuffer(),
+    )
+    assert.deepEqual(await editStickerGif(updated, { delays: [110, 130] }), original)
+  }
+})
+
+test('重复应用相同裁框或尝试恢复不配套的旧 GIF，不影响当前有效动图', async (t) => {
+  const { base, request, store, waitJob } = await fixture(t, { seed: true })
+  const project = store.listProjects()[0],
+    id = '03',
+    where = '/projects/' + project.id
+  const route = where + '/stickers/' + id
+  const original = project.stickers[id].gif.id
+  const originalPng = project.stickers[id].png.id
+  const downloaded = async () => {
+    const res = await fetch(base + '/api' + route + '/download?format=gif&captions=off')
+    assert.equal(res.status, 200)
+    return Buffer.from(await res.arrayBuffer())
+  }
+  const before = await downloaded()
+  const png = await store.readAsset(project.id, project.stickers[id].png)
+  await request(route + '/repair', 'POST', {
+    type: 'upload',
+    dataUrl: 'data:image/png;base64,' + png.toString('base64'),
+  })
+  const { job } = await request(
+    where + '/jobs',
+    'POST',
+    { kind: 'gif', gifMode: 'motion', frames: 4, ids: [id] },
+    202,
+  )
+  const { project: ready } = await waitJob(project.id, job.id)
+  const state = ready.stickers[id],
+    saved = state.repairSource
+  const same = await request(route + '/repair', 'POST', {
+    type: 'crop',
+    sourceId: saved.asset.id,
+    crop: saved.crop,
+  })
+  assert.equal(same.revision, ready.revision)
+  assert.equal(same.stickers[id].versions.length, state.versions.length)
+  assert.equal(same.stickers[id].gif.id, state.gif.id)
+  assert.equal(same.stickers[id].gifStale, false)
+  assert.equal(same.stickers[id].png.id, state.png.id)
+  const latest = await downloaded()
+  await request(route + '/versions/' + original, 'POST', {}, 409)
+  const kept = await request(where)
+  assert.equal(kept.stickers[id].gif.id, state.gif.id)
+  assert.equal(kept.stickers[id].gifStale, false)
+  assert.deepEqual(await downloaded(), latest)
+  await request(route + '/versions/' + originalPng, 'POST', {})
+  await request(route + '/versions/' + original, 'POST', {})
+  assert.deepEqual(await downloaded(), before)
+})
+
+test('聊天首条写盘失败不发送模型请求，消息与互斥锁可在不重启时恢复', async (t) => {
+  const { store, request } = await fixture(t)
+  const project = await store.createProject()
+  const route = '/projects/' + project.id
+  let calls = 0
+  const gateway = await listen(t, (incoming, response) => {
+    calls++
+    incoming.resume()
+    response.setHeader('Content-Type', 'application/json')
+    response.end(
+      JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({ reply: '收到', plan: null }) } }],
+      }),
+    )
+  })
+  await request('/settings', 'PUT', { chat: { baseUrl: gateway } })
+  const replace = store.replaceJson.bind(store)
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let fail = true
+  store.replaceJson = async (target, bytes) => {
+    if (fail && path.basename(target) === 'project.json') {
+      fail = false
+      entered.resolve()
+      await release.promise
+      throw new Error('模拟首写失败')
+    }
+    return replace(target, bytes)
+  }
+  const initial = await request(route)
+  const attempt = request(route + '/chat', 'POST', { message: '请帮我规划' }, 500)
+  try {
+    await Promise.race([entered.promise, attempt.then(() => assert.fail('未进入预期的写故障点'))])
+    assert.deepEqual(await request(route + '/progress'), {
+      revision: initial.revision,
+      chatting: true,
+    })
+  } finally {
+    release.resolve()
+    await attempt
+  }
+  assert.deepEqual(await request(route + '/progress'), {
+    revision: initial.revision,
+    chatting: false,
+  })
+  const after = await request(route)
+  assert.equal(calls, 0)
+  assert.equal(after.chatting, false)
+  assert.equal(after.revision, initial.revision)
+  assert.deepEqual(after.messages, initial.messages)
+  const disk = () => store.readJson('projects/' + project.id + '/project.json')
+  assert.deepEqual((await disk()).messages, initial.messages)
+  await request(route + '/plan', 'PUT', { ...project.plan, name: '仍可编辑' })
+  const retried = await request(route + '/chat', 'POST', { message: '请帮我规划' })
+  assert.equal(calls, 1)
+  assert.deepEqual(
+    retried.messages.map(({ role, content }) => [role, content]),
+    [
+      ['user', '请帮我规划'],
+      ['assistant', '收到'],
+    ],
+  )
+  assert.deepEqual((await disk()).messages, retried.messages)
 })

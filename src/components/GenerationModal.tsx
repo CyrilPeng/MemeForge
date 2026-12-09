@@ -13,9 +13,64 @@ import {
 import Modal from './Modal'
 import AnimationDesigns, { isCompleteDesign } from './AnimationDesigns'
 import GifTimingFields from './GifTimingFields'
-import { api, put } from '../api'
+import { api, ApiError, put } from '../api'
 import { JOB_NAMES } from '../constants'
+import { acceptsReferenceImages } from '../../shared/image-capabilities.mjs'
 import type { AnimationDesign, Estimate, JobParameters, Project, Settings } from '../types'
+
+export function replacementEstimate(failure: unknown) {
+  if (
+    failure instanceof ApiError &&
+    failure.status === 409 &&
+    (failure.data.code === 'estimate_changed' || failure.data.code === 'estimate_required')
+  )
+    return failure.data.estimate as Estimate | undefined
+}
+
+export function describeEstimate(estimate: Estimate) {
+  const image = estimate.calls
+    ? `${estimate.calls} 次图像调用（${estimate.model}）`
+    : '0 次图像调用'
+  const llm = estimate.planningCalls
+    ? `，另有 ${estimate.planningCalls} 次 LLM 规划（${estimate.planningModel}）`
+    : ''
+  return `${estimate.outputs} 项 · ${estimate.mode} · ${image}${llm}`
+}
+
+export function EstimateChange({ before, after }: { before: Estimate; after: Estimate }) {
+  const labels = (value: Estimate) =>
+    value.targets.map(({ id, label }) => id + ' ' + label).join('、')
+  const oldTargets = labels(before)
+  const newTargets = labels(after)
+  return (
+    <div className="estimate-box" role="alert">
+      <strong>估算已更新，尚未启动任务。请核对后再次确认。</strong>
+      <p>原估算：{describeEstimate(before)}</p>
+      <p>新估算：{describeEstimate(after)}</p>
+      {oldTargets !== newTargets && (
+        <p>
+          原目标：{oldTargets || '无'}；新目标：{newTargets || '无'}。
+        </p>
+      )}
+      {before.connection !== after.connection && (
+        <p>
+          生图连接：{before.connection || '无'} → {after.connection || '无'}。
+        </p>
+      )}
+      {before.planRevision !== after.planRevision && (
+        <p>
+          清单版本：{before.planRevision} → {after.planRevision}。
+        </p>
+      )}
+      {oldTargets === newTargets &&
+        before.connection === after.connection &&
+        before.planRevision === after.planRevision &&
+        describeEstimate(before) === describeEstimate(after) && (
+          <p>先前的确认已失效，请重新核对当前模型连接和请求参数。</p>
+        )}
+    </div>
+  )
+}
 
 export default function GenerationModal({
   project,
@@ -30,12 +85,10 @@ export default function GenerationModal({
   settings: Settings
   parameters: JobParameters
   onConnect: () => void
-  onStart: (parameters: JobParameters) => Promise<void>
+  onStart: (parameters: JobParameters, estimateId: string) => Promise<void>
   onProjectChange: (project: Project) => void
   onClose: () => void
 }) {
-  const canRenderStoryboard =
-    settings.canDraw && (settings.image.protocol !== 'images' || settings.image.supportsEdits)
   const [draft, setDraft] = useState<JobParameters>({
     frames: 8,
     delay: 150,
@@ -50,6 +103,9 @@ export default function GenerationModal({
     ...(project.plan.textMode === 'text-only' ? { gifMode: 'motion' as const } : {}),
   })
   const [estimate, setEstimate] = useState<Estimate | null>(null)
+  const [quotedInput, setQuotedInput] = useState('')
+  const [prior, setPrior] = useState<{ estimate: Estimate; draft: JobParameters }>()
+  const previous = prior?.draft === draft ? prior.estimate : null
   const trial = parameters.trialIds
   const choosingTrial = trial && parameters.ids?.length === trial.length
   const [estimating, setEstimating] = useState(true)
@@ -70,6 +126,15 @@ export default function GenerationModal({
   const targets = project.plan.stickers.filter(({ id }) => selected.has(id))
   const singleStoryboard = storyboard && (draft.ids?.length ?? targets.length) === 1
   const directAction = singleStoryboard && Boolean(draft.action?.trim())
+  const jobParameters = {
+    ...draft,
+    action: directAction ? draft.action : '',
+    autoPlan: Boolean(directAction && draft.autoPlan),
+  }
+  const input = JSON.stringify(jobParameters)
+  const referenceBlocked =
+    (storyboard || (draft.kind === 'gif' && draft.gifMode === 'ai')) &&
+    (estimate?.referenceUnavailable ?? !acceptsReferenceImages(settings.image))
   const incomplete = targets.filter(({ id }) => !isCompleteDesign(designs[id]))
   const changes = Object.fromEntries(
     targets.flatMap(({ id, animation }) => {
@@ -88,10 +153,12 @@ export default function GenerationModal({
     const timer = window.setTimeout(() => {
       void api<Estimate>(`/projects/${project.id}/estimate`, {
         method: 'POST',
-        body: JSON.stringify(draft),
+        body: input,
         signal: controller.signal,
       })
         .then((result) => {
+          if (controller.signal.aborted) return
+          setQuotedInput(input)
           setEstimate(result)
           setError('')
         })
@@ -109,7 +176,7 @@ export default function GenerationModal({
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [project.id, draft])
+  }, [project.id, input])
   async function draftActions() {
     const controller = new AbortController()
     designRequest.current = controller
@@ -159,18 +226,19 @@ export default function GenerationModal({
     }
   }
   async function start() {
+    if (!estimate?.estimateId || input !== quotedInput || busy || estimating) return
     setBusy(true)
     setError('')
     try {
       if (drawingAction) await persist()
-      await onStart({
-        ...draft,
-        action: directAction ? draft.action : '',
-        autoPlan: directAction && draft.autoPlan,
-      })
+      await onStart(jobParameters, estimate.estimateId)
       onClose()
     } catch (failure) {
-      setError((failure as Error).message)
+      const latest = replacementEstimate(failure)
+      if (latest) {
+        setPrior({ estimate, draft })
+        setEstimate(latest)
+      } else setError((failure as Error).message)
     } finally {
       setBusy(false)
     }
@@ -273,6 +341,7 @@ export default function GenerationModal({
                 动图制作方式
                 <select
                   value={draft.gifMode}
+                  disabled={busy || designing}
                   onChange={(event) => {
                     const gifMode = event.target.value as JobParameters['gifMode']
                     setDraft({
@@ -321,6 +390,7 @@ export default function GenerationModal({
                     <button
                       className={draft.motion === value ? 'selected' : ''}
                       aria-pressed={draft.motion === value}
+                      disabled={busy || designing}
                       onClick={() => setDraft({ ...draft, motion: value })}
                       key={value}
                     >
@@ -351,8 +421,11 @@ export default function GenerationModal({
               )}
             </div>
           </details>
-          {storyboard && !canRenderStoryboard && (
-            <p className="field-note">AI 动作分镜需要可用的生图服务和参考图编辑。</p>
+          {referenceBlocked && (
+            <p className="field-note" role="status">
+              {storyboard ? 'AI 动作分镜' : 'AI 逐帧'}
+              需要参考图编辑。请在模型连接中开启编辑，或选择本地轻动效。
+            </p>
           )}
           {drawingAction && targets.length > 0 && (
             <details
@@ -412,6 +485,7 @@ export default function GenerationModal({
             物料制作方式
             <select
               value={draft.materialMode}
+              disabled={busy || designing}
               onChange={(event) =>
                 setDraft({
                   ...draft,
@@ -441,6 +515,7 @@ export default function GenerationModal({
           <textarea
             rows={3}
             value={draft.note}
+            disabled={busy || designing}
             maxLength={2000}
             onChange={(event) => setDraft({ ...draft, note: event.target.value })}
             placeholder="比如：动作夸张一点，保留围巾，笑得更开心…"
@@ -451,7 +526,7 @@ export default function GenerationModal({
         <p className="field-note">
           {project.plan.textMode === 'text-only'
             ? '按清单文案在本机排版，每张生成一份静态图和缩略图。'
-            : settings.image.batchMode === 'grid'
+            : estimate?.mode === '宫格生图'
               ? '每 8 张一批生成宫格。切图后可在单张详情裁切、替换或重绘。'
               : '每张单独生成，保留角色参考图，便于按项重试。'}
         </p>
@@ -469,21 +544,28 @@ export default function GenerationModal({
       <div className="estimate-box">
         <div>
           <Zap aria-hidden="true" size={17} />
-          <strong>{estimating ? '正在计算…' : `${estimate?.calls ?? 0} 次 API 调用`}</strong>
+          <strong>
+            {estimating ? '正在计算…' : estimate ? `${estimate.calls} 次 API 调用` : '估算暂不可用'}
+          </strong>
           {!estimating && Boolean(attachedMaterials.length && estimate?.materialCalls) && (
             <span>含 {estimate?.materialCalls} 次微信物料生图</span>
           )}
           {!estimating && Boolean(estimate?.planningCalls) && (
-            <span>另有 {estimate?.planningCalls} 次 LLM 规划</span>
+            <span>
+              另有 {estimate?.planningCalls} 次 LLM 规划（{estimate?.planningModel}）
+            </span>
           )}
-          <span>{estimate?.calls === 0 ? '本地处理' : estimate?.model}</span>
+          <span>{estimate?.model}</span>
         </div>
         <p>
-          {estimate?.calls
-            ? '费用按你的服务商计费。失败项可以单独重试，已完成素材会保留。'
-            : '本次在本机处理素材。'}
+          {!estimate
+            ? '取得估算后才能确认生成。'
+            : estimate.calls
+              ? '费用按你的服务商计费。失败项可以单独重试，已完成素材会保留。'
+              : '本次在本机处理素材。'}
         </p>
       </div>
+      {previous && estimate && <EstimateChange before={previous} after={estimate} />}
       {error && (
         <p className="error-box" role="alert">
           {error}
@@ -505,10 +587,12 @@ export default function GenerationModal({
               busy ||
               designing ||
               estimating ||
+              input !== quotedInput ||
+              !estimate?.estimateId ||
               !estimate?.outputs ||
               Boolean(choosingTrial && (draft.ids?.length ?? 0) < 2) ||
               (drawingAction && !directAction && incomplete.length > 0) ||
-              (storyboard && !canRenderStoryboard)
+              referenceBlocked
             }
             onClick={() => void start()}
           >
@@ -517,7 +601,7 @@ export default function GenerationModal({
             ) : (
               <Sparkles aria-hidden="true" size={17} />
             )}
-            {singleStoryboard ? '生成动图预览' : '确认生成'}
+            {previous ? '按新估算确认生成' : singleStoryboard ? '生成动图预览' : '确认生成'}
           </button>
         )}
       </footer>

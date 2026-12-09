@@ -31,6 +31,7 @@ import {
   X,
 } from 'lucide-react'
 import { api, ApiError, downloadFile, post, put, readImageFile, stickerArtworkUrl } from './api'
+import { flushPlanDraft } from './plan-draft-queue'
 import { useServiceConnection } from './useServiceConnection'
 import type { CaptionSettings } from '../shared/sticker-download.mjs'
 import { jobName, JOB_STATES, retryJobParameters, STEPS, type Step } from './constants'
@@ -51,10 +52,12 @@ import type {
 } from './types'
 import Artwork from './components/Artwork'
 import Modal from './components/Modal'
+import WorkspaceNavigation from './components/WorkspaceNavigation'
 import ChatPanel from './components/ChatPanel'
 import StickerCard from './components/StickerCard'
 import SettingsModal from './components/SettingsModal'
 import GenerationModal from './components/GenerationModal'
+import ResumeModal from './components/ResumeModal'
 import ExportModal from './components/ExportModal'
 import PlanEditor from './components/PlanEditor'
 import StickerDetail from './components/StickerDetail'
@@ -77,6 +80,7 @@ type Filter = 'all' | 'png' | 'gif'
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null)
   const [projects, setProjects] = useState<ProjectSummary[]>([])
+  const [unavailable, setUnavailable] = useState<string[]>([])
   const [trash, setTrash] = useState<ProjectSummary[]>([])
   const [project, setProject] = useState<Project | null>(null)
   const [specs, setSpecs] = useState<MaterialSpec[]>([])
@@ -107,8 +111,25 @@ export default function App() {
   const [showQuickGif, setShowQuickGif] = useState(false)
   const [showHelp, setShowHelp] = useState(false)
   const [mobileNav, setMobileNav] = useState(false)
-  const [generation, setGeneration] = useState<JobParameters | null>(null)
-  const [detail, setDetail] = useState<string | null>(null)
+  const menuTrigger = useRef<HTMLButtonElement>(null)
+  const closeNavigation = useCallback(() => setMobileNav(false), [])
+  const [generation, setGeneration] = useState<
+    JobParameters | { resume: Job; projectId: string } | null
+  >(null)
+  const [detailSelection, setDetailSelection] = useState<{
+    projectId: string
+    stickerId: string
+  } | null>(null)
+  const detail =
+    project &&
+    detailSelection?.projectId === project.id &&
+    project.plan.stickers.some(({ id }) => id === detailSelection.stickerId)
+      ? detailSelection.stickerId
+      : null
+  const [chatDrafts, setChatDrafts] = useState<Record<string, { text: string }>>({})
+  const sending = useRef(new Set<string>())
+  const navigation = useRef(0)
+  const [selecting, setSelecting] = useState(false)
   const [newName, setNewName] = useState('')
   const [newCount, setNewCount] = useState<8 | 16 | 24>(16)
   const [newTextOnly, setNewTextOnly] = useState(false)
@@ -121,6 +142,16 @@ export default function App() {
   const [copyName, setCopyName] = useState('')
   const [projectError, setProjectError] = useState('')
   const selectedRef = useRef('')
+  const setDetail = useCallback((id: string | null) => {
+    setDetailSelection(id ? { projectId: selectedRef.current, stickerId: id } : null)
+  }, [])
+  useEffect(() => {
+    if (detailSelection && !detail) {
+      setDetailSelection(null)
+      if (document.activeElement === document.body)
+        document.getElementById('main-content')?.focus({ preventScroll: true })
+    }
+  }, [detailSelection, detail])
   const revisionRef = useRef(-1)
   const gifPreviewJob = useRef('')
   const overlayOpen = Boolean(
@@ -152,7 +183,7 @@ export default function App() {
     const updated = downloads.find(({ id }) => id === selected)
     if (updated?.state === 'active') {
       const loaded = await api<Project>('/projects/' + selected)
-      if (selectedRef.current === selected) setProject(loaded)
+      acceptProject(loaded)
     } else if (updated) {
       selectedRef.current = ''
       localStorage.removeItem('emoji-studio-project')
@@ -183,14 +214,16 @@ export default function App() {
       api<ProjectSummary[]>('/projects', options),
       api<MaterialSpec[]>('/material-specs', options),
       api<ProjectSummary[]>('/projects/trash', options),
+      api<string[]>('/projects/unavailable', options),
     ])
-      .then(async ([configuration, list, materialSpecs, removed]) => {
+      .then(async ([configuration, list, materialSpecs, removed, broken]) => {
         const savedId = selected || localStorage.getItem('emoji-studio-project')
         const id = list.find((item) => item.id === savedId)?.id || list[0]?.id
         const loaded = id ? await api<Project>(`/projects/${id}`, options) : null
         if (controller.signal.aborted) return
         setSettings(configuration)
         setProjects(list)
+        setUnavailable(broken)
         setSpecs(materialSpecs)
         setTrash(removed)
         if (selectedRef.current === selected) {
@@ -245,6 +278,7 @@ export default function App() {
   useEffect(() => {
     if (service !== 'online' || !project || (!activeJob && !project.chatting)) return
     const id = project.id
+    const chatting = Boolean(project.chatting)
     const controller = new AbortController()
     let polling = false
     function poll() {
@@ -254,11 +288,11 @@ export default function App() {
       void api<ProjectProgress>(`/projects/${id}/progress`, { signal })
         .then(async (progress) => {
           if (controller.signal.aborted || selectedRef.current !== id) return
-          if (progress.revision === revisionRef.current) return
+          if (progress.revision === revisionRef.current && progress.chatting === chatting) return
           const loaded = await api<Project>(`/projects/${id}`, { signal })
           if (controller.signal.aborted || selectedRef.current !== id) return
           setProject((current) =>
-            current && current.revision > loaded.revision ? current : loaded,
+            current?.id === id && current.revision <= loaded.revision ? loaded : current,
           )
           if (
             !loaded.jobs.some((job) => ['running', 'queued'].includes(job.status)) &&
@@ -313,21 +347,28 @@ export default function App() {
   const acceptProject = useCallback((loaded: Project) => {
     if (selectedRef.current === loaded.id)
       setProject((current) =>
-        current?.id === loaded.id && current.revision > loaded.revision ? current : loaded,
+        current?.id === loaded.id && current.revision <= loaded.revision ? loaded : current,
       )
   }, [])
 
   async function selectProject(id: string) {
-    selectedRef.current = id
-    setAction('select')
+    const attempt = ++navigation.current
+    const displayed = selectedRef.current
+    setSelecting(true)
     setMobileNav(false)
-    setSelectedIds([])
-    setMultiSelect(false)
-    setWechatField(undefined)
     try {
       const loaded = await api<Project>(`/projects/${id}`)
-      if (selectedRef.current !== id) return
-      setProject(loaded)
+      if (attempt !== navigation.current || selectedRef.current !== displayed) return
+      selectedRef.current = id
+      setProject((current) =>
+        current?.id === id && current.revision > loaded.revision ? current : loaded,
+      )
+      setSelectedIds([])
+      setMultiSelect(false)
+      setWechatField(undefined)
+      setMaterialFocus(undefined)
+      setGeneration(null)
+      setShowExport(null)
       setView('studio')
       setFilter('all')
       setStep(
@@ -341,9 +382,12 @@ export default function App() {
       )
       localStorage.setItem('emoji-studio-project', id)
     } catch (failure) {
-      notify((failure as Error).message, true)
+      if (attempt === navigation.current && selectedRef.current === displayed) {
+        notify((failure as Error).message, true)
+        void refreshList().catch(() => {})
+      }
     } finally {
-      setAction('')
+      if (attempt === navigation.current) setSelecting(false)
     }
   }
 
@@ -416,6 +460,7 @@ export default function App() {
     setAction('backup')
     notify('正在打包工程备份…')
     try {
+      await flushPlanDraft(item.id)
       await downloadFile(`/api/projects/${item.id}/backup`, item.name + '.memeforge.zip')
       notify('工程备份已下载。')
     } catch (failure) {
@@ -518,21 +563,30 @@ export default function App() {
   }
 
   async function sendMessage(message: string): Promise<boolean> {
-    if (!project || busy) return false
+    if (!project || busy || sending.current.has(project.id)) return false
     const id = project.id
-    setAction('chat')
-    setProject({ ...project, chatting: true })
+    const submitted = chatDrafts[id]
+    if (!submitted || submitted.text.trim() !== message) return false
+    const cleared = { text: '' }
+    sending.current.add(id)
+    setChatDrafts((current) =>
+      current[id] === submitted ? { ...current, [id]: cleared } : current,
+    )
+    setProject((current) => (current?.id === id ? { ...current, chatting: true } : current))
     try {
       acceptProject(await post<Project>(`/projects/${id}/chat`, { message }))
       return true
     } catch (failure) {
+      setChatDrafts((current) =>
+        current[id] === cleared ? { ...current, [id]: submitted } : current,
+      )
       if (failure instanceof ApiError && failure.data.project)
         acceptProject(failure.data.project as Project)
       else setProject((current) => (current?.id === id ? { ...current, chatting: false } : current))
       notify((failure as Error).message, true)
       return false
     } finally {
-      setAction('')
+      sending.current.delete(id)
     }
   }
 
@@ -619,12 +673,13 @@ export default function App() {
     }
   }
 
-  async function startJob(parameters: JobParameters) {
+  async function startJob(parameters: JobParameters, estimateId: string) {
     if (!project) return
-    const result = await post<{ job: Job; project: Project }>(
-      `/projects/${project.id}/jobs`,
-      parameters,
-    )
+    const result = await post<{ job: Job; project: Project }>(`/projects/${project.id}/jobs`, {
+      ...parameters,
+      estimateId,
+    })
+    if (selectedRef.current !== project.id) return
     if (result.job.kind === 'gif' && result.job.total === 1) gifPreviewJob.current = result.job.id
     acceptProject(result.project)
     setSelectedIds([])
@@ -648,20 +703,9 @@ export default function App() {
     }
   }
 
-  async function resumeJob(job: Job) {
+  function resumeJob(job: Job) {
     if (!project || busy) return
-    setAction('resume')
-    try {
-      const result = await post<{ job: Job; project: Project }>(
-        `/projects/${project.id}/jobs/${job.id}/resume`,
-      )
-      acceptProject(result.project)
-      notify(`已续跑 ${result.job.total} 个未完成项。`)
-    } catch (failure) {
-      notify((failure as Error).message, true)
-    } finally {
-      setAction('')
-    }
+    setGeneration({ projectId: project.id, resume: job })
   }
 
   async function restoreSticker(asset: Asset) {
@@ -801,6 +845,8 @@ export default function App() {
   const failedItems =
     (!activeJob && lastJob?.items.filter((item) => item.status === 'failed')) || []
   const changeView = (next: View) => {
+    navigation.current++
+    setSelecting(false)
     setView(project ? next : 'library')
     setMobileNav(false)
     if (next === 'library') void refreshList().catch(() => {})
@@ -836,14 +882,7 @@ export default function App() {
       <a className="skip-link" href="#main-content">
         跳到创作区域
       </a>
-      {mobileNav && (
-        <button
-          className="sidebar-scrim"
-          aria-label="关闭导航"
-          onClick={() => setMobileNav(false)}
-        />
-      )}
-      <aside className={`sidebar ${mobileNav ? 'mobile-open' : ''}`}>
+      <WorkspaceNavigation open={mobileNav} onClose={closeNavigation} opener={menuTrigger}>
         <a className="brand" href="/" aria-label="Meme Forge 首页">
           <img src="/favicon.svg" alt="" width={38} height={38} />
           <span>
@@ -958,12 +997,16 @@ export default function App() {
             <LockKeyhole aria-hidden="true" size={14} />
           </div>
         </div>
-      </aside>
+      </WorkspaceNavigation>
       <div className="app-body">
         <header className="topbar">
           <div className="topbar-left">
             <button
               className="icon-button mobile-menu"
+              ref={menuTrigger}
+              aria-expanded={mobileNav}
+              aria-controls="workspace-navigation"
+              aria-haspopup="dialog"
               aria-label="打开导航"
               onClick={() => setMobileNav(true)}
             >
@@ -1010,9 +1053,15 @@ export default function App() {
             </button>
           </div>
         )}
-        <main id="main-content" className={`main-content ${view !== 'studio' ? 'full-view' : ''}`}>
+        <main
+          id="main-content"
+          tabIndex={-1}
+          aria-busy={selecting || undefined}
+          className={`main-content ${view !== 'studio' ? 'full-view' : ''}`}
+        >
           {view === 'library' || !project ? (
             <LibraryView
+              unavailable={unavailable}
               projects={projects}
               trash={trash}
               imageConfigured={imageConfigured}
@@ -1588,6 +1637,11 @@ export default function App() {
                   )}
                 </div>
                 <ChatPanel
+                  key={project.id}
+                  input={chatDrafts[project.id]?.text ?? ''}
+                  onInput={(text) =>
+                    setChatDrafts((current) => ({ ...current, [project.id]: { text } }))
+                  }
                   project={project}
                   settings={settings}
                   busy={busy}
@@ -1727,8 +1781,23 @@ export default function App() {
           onClose={() => setWebdavDialog(null)}
         />
       )}
-      {project && generation && (
+      {project && generation && 'resume' in generation && generation.projectId === project.id && (
+        <ResumeModal
+          key={project.id + generation.resume.id}
+          projectId={project.id}
+          job={generation.resume}
+          onStarted={(result) => {
+            if (selectedRef.current !== project.id) return
+            acceptProject(result.project)
+            notify(`已续跑 ${result.job.total} 个未完成项。`)
+            setGeneration(null)
+          }}
+          onClose={() => setGeneration(null)}
+        />
+      )}
+      {project && generation && !('resume' in generation) && (
         <GenerationModal
+          key={project.id}
           project={project}
           settings={settings}
           parameters={generation}
@@ -1743,6 +1812,8 @@ export default function App() {
       )}
       {project && showExport && (
         <ExportModal
+          key={project.id + showExport}
+          onProjectChange={acceptProject}
           project={project}
           ids={showExport === 'selected' ? selectedIds : undefined}
           initialProfile={

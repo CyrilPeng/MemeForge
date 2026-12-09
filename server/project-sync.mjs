@@ -159,7 +159,11 @@ async function ensureRemoteAsset(client, file, readBytes) {
   })
 }
 
-async function localSnapshot(store, project, signal) {
+async function localSnapshot(store, project, client, base) {
+  // Immutable filenames must match the last common revision, not today's disk contents.
+  const baseline =
+    base && base.state !== 'deleted' ? await readRevision(client, project.id, base) : null
+  const known = new Map((baseline?.assets ?? []).map((file) => [file.filename, file]))
   const snapshot = portableProject.parse(project)
   for (const [id, sticker] of Object.entries(snapshot.stickers)) {
     for (const version of [sticker.gif, ...sticker.versions.filter(({ type }) => type === 'gif')]) {
@@ -172,9 +176,23 @@ async function localSnapshot(store, project, signal) {
   const names = [...new Set(Array.from(projectAssets(snapshot), ({ filename }) => filename))].sort()
   const digests = new Map()
   await forEachConcurrently(names, 4, async (filename) => {
-    signal?.throwIfAborted()
-    const bytes = await store.readAsset(project.id, { filename })
-    digests.set(filename, { filename, size: bytes.length, sha256: projectDigest(bytes) })
+    client.signal?.throwIfAborted()
+    const expected = known.get(filename)
+    const bytes = await store.readAsset(project.id, { filename }).catch((error) => {
+      if (error.code !== 'ENOENT' || !expected) throw error
+    })
+    if (expected) {
+      if (!bytes || bytes.length !== expected.size || projectDigest(bytes) !== expected.sha256) {
+        const replacement = await client.get(blobFile(expected.sha256), expected.size)
+        await validateProjectAsset(replacement.bytes, expected)
+        await store.restoreAsset(project.id, filename, replacement.bytes)
+      }
+      digests.set(filename, expected)
+    } else {
+      const file = { filename, size: bytes.length, sha256: projectDigest(bytes) }
+      await validateProjectAsset(bytes, file)
+      digests.set(filename, file)
+    }
   })
   for (const filename of names) assets.push(digests.get(filename))
   const { state, ...payload } = snapshotSchema.parse({
@@ -346,6 +364,7 @@ export class ProjectSync {
         state: project.trashedAt ? 'trashed' : 'active',
         status,
         syncedAt: base?.syncedAt,
+        remoteState: remote?.state,
         conflict: record?.conflict,
       })
     }
@@ -369,7 +388,7 @@ export class ProjectSync {
         })
       }
     }
-    const localIds = new Set(local.map(({ id }) => id))
+    const localIds = new Set([...local.map(({ id }) => id), ...this.store.unavailable])
     for (const [id, entry] of Object.entries(data.projects)) {
       if (entry.state !== 'deleted' && !localIds.has(id)) cloud.push({ id, ...entry })
     }
@@ -426,10 +445,19 @@ export class ProjectSync {
     })
   }
 
+  conflictVersion(id, local, remote) {
+    // A destructive choice must also expire when a device-only draft changes.
+    const revision = this.store.projects.get(id)?.revision
+    return remote?.state === 'deleted' && revision != null
+      ? { ...local.info, hash: projectDigest(local.info.hash + ':' + revision) }
+      : local.info
+  }
+
   async saveConflict(id, base, local, remote) {
+    const version = this.conflictVersion(id, local, remote)
     const existing = this.records[id]?.conflict
-    const copyId = existing?.local.hash === local.info.hash ? existing.copyId : randomUUID()
-    const conflict = { local: local.info, remote, copyId }
+    const copyId = existing?.local.hash === version.hash ? existing.copyId : randomUUID()
+    const conflict = { local: version, remote, copyId }
     await this.record(id, { base, conflict })
     return { status: 'conflict', conflict }
   }
@@ -460,6 +488,8 @@ export class ProjectSync {
   }
 
   async syncLocked(id, project, resolution, client) {
+    if (this.store.unavailable.has(id))
+      throw webdavError('这份作品的本机文件待恢复，请先从备份恢复或修复清单。', 409)
     const record = this.records[id]
     const base = record?.base
     const catalog = await readCatalog(client)
@@ -467,7 +497,7 @@ export class ProjectSync {
     let local
     if (project) {
       this.progress = { id, phase: 'checking' }
-      local = await localSnapshot(this.store, project, client.signal)
+      local = await localSnapshot(this.store, project, client, base)
     } else if (record) {
       const deletion = await this.store.readJson('project-deletions/' + id + '.json', null)
       const source = deletion ?? (base?.state === 'deleted' ? base : undefined)
@@ -491,7 +521,8 @@ export class ProjectSync {
 
     const freshChoice =
       resolution &&
-      resolution.localHash === local?.info.hash &&
+      local &&
+      resolution.localHash === this.conflictVersion(id, local, remote).hash &&
       resolution.remoteRevision === remote?.revision &&
       resolution.localHash === record?.conflict?.local.hash &&
       resolution.remoteRevision === record?.conflict?.remote.revision
@@ -499,6 +530,8 @@ export class ProjectSync {
       if (local && remote) return this.saveConflict(id, base, local, remote)
       throw webdavError('同步版本已变化，请重新检查。', 409)
     }
+    if (project && remote?.state === 'deleted' && !freshChoice)
+      return this.saveConflict(id, base, local, remote)
     const pull = freshChoice
       ? resolution.choice !== 'local'
       : !local || local.info.hash === base?.hash

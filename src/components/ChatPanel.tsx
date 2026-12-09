@@ -17,6 +17,8 @@ const IDEAS = [
 ]
 
 export default function ChatPanel({
+  input,
+  onInput,
   project,
   settings,
   busy,
@@ -25,6 +27,8 @@ export default function ChatPanel({
   onApply,
   onUpload,
 }: {
+  input: string
+  onInput: (text: string) => void
   project: Project
   settings: Settings
   busy: boolean
@@ -33,30 +37,23 @@ export default function ChatPanel({
   onApply: (plan: Plan) => Promise<void>
   onUpload: (files: FileList) => Promise<void>
 }) {
-  const [input, setInput] = useState('')
   const [applying, setApplying] = useState('')
   const [applyError, setApplyError] = useState('')
   const [error, setError] = useState('')
   const [showIdeas, setShowIdeas] = useState(project.messages.length < 2)
-  const bottom = useRef<HTMLDivElement>(null)
+  const scroll = useRef<HTMLDivElement>(null)
+  const followLatest = useRef(true)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
-    setInput('')
-    setError('')
-    setShowIdeas(project.messages.length < 2)
-  }, [project.id])
-  useEffect(() => {
-    bottom.current?.scrollIntoView({ behavior: 'instant', block: 'nearest' })
+    if (followLatest.current && scroll.current)
+      scroll.current.scrollTop = scroll.current.scrollHeight
   }, [project.messages.length, project.chatting])
   async function send() {
     if (!input.trim() || busy || !settings.canPlan) return
     setError('')
     const value = input.trim()
     try {
-      if (await onSend(value)) {
-        setInput('')
-        setShowIdeas(false)
-      }
+      if (await onSend(value)) setShowIdeas(false)
     } catch (failure) {
       setError((failure as Error).message)
     }
@@ -87,7 +84,14 @@ export default function ChatPanel({
         </div>
         <span className="ai-label">AI</span>
       </header>
-      <div className="chat-scroll">
+      <div
+        className="chat-scroll"
+        ref={scroll}
+        onScroll={(event) => {
+          const pane = event.currentTarget
+          followLatest.current = pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 48
+        }}
+      >
         <div className="chat-welcome">
           <span className="welcome-icon">
             <MessageCircle aria-hidden="true" size={27} strokeWidth={1.6} />
@@ -106,7 +110,7 @@ export default function ChatPanel({
               <button
                 key={idea}
                 onClick={() => {
-                  setInput(idea)
+                  onInput(idea)
                   inputRef.current?.focus()
                 }}
               >
@@ -189,12 +193,20 @@ export default function ChatPanel({
             {applyError}
           </p>
         )}
-        <div ref={bottom} />
       </div>
       <button
         className="chat-scroll-bottom"
         aria-label="查看最新对话"
-        onClick={() => bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}
+        onClick={() => {
+          const pane = scroll.current
+          if (pane)
+            pane.scrollTo({
+              top: pane.scrollHeight,
+              behavior: matchMedia('(prefers-reduced-motion: reduce)').matches
+                ? 'instant'
+                : 'smooth',
+            })
+        }}
       >
         <ArrowDown aria-hidden="true" size={14} />
         最新对话
@@ -210,12 +222,17 @@ export default function ChatPanel({
             value={input}
             maxLength={3000}
             rows={3}
-            onChange={(event) => setInput(event.target.value)}
+            onChange={(event) => onInput(event.target.value)}
             placeholder={'想做什么样的表情包？\n或者，告诉我哪里想改…'}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) {
+              if (
+                event.key === 'Enter' &&
+                !event.shiftKey &&
+                !event.nativeEvent.isComposing &&
+                event.keyCode !== 229
+              ) {
                 event.preventDefault()
-                if (!event.nativeEvent.isComposing && event.keyCode !== 229) void send()
+                void send()
               }
             }}
           />

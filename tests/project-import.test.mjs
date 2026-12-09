@@ -14,7 +14,9 @@ test('素材 ZIP 导入可恢复原图片，并保留完整工程备份所需的
   const route = '/projects/' + source.id
   const plan = { ...source.plan, textMode: 'text-only', introduction: '表情备份测试' }
   await request(route + '/plan', 'PUT', plan)
-  const generated = await request(route + '/jobs', 'POST', { kind: 'stickers' }, 202)
+  const parameters = { kind: 'stickers' }
+  const { estimateId } = await request(route + '/estimate', 'POST', parameters)
+  const generated = await request(route + '/jobs', 'POST', { ...parameters, estimateId }, 202)
   assert.equal((await waitJob(source.id, generated.job.id)).job.status, 'completed')
   const animated = await request(route + '/jobs', 'POST', { kind: 'gif', frames: 4 }, 202)
   assert.equal((await waitJob(source.id, animated.job.id)).job.status, 'completed')
@@ -30,6 +32,12 @@ test('素材 ZIP 导入可恢复原图片，并保留完整工程备份所需的
       headers: { 'Content-Type': 'application/zip' },
       body,
     })
+  const full = await upload(await download(route + '/backup'))
+  assert.equal(full.status, 201)
+  const recovered = await full.json()
+  assert.equal(recovered.jobs.find((job) => job.id === generated.job.id).estimateId, estimateId)
+  assert.equal(recovered.jobs.find((job) => job.id === animated.job.id).estimateId, undefined)
+
   let restoredArchive
   for (const profile of ['archive', 'wechat-static', 'wechat-animated']) {
     const query = '/export?profile=' + profile
@@ -80,4 +88,140 @@ test('素材 ZIP 导入可恢复原图片，并保留完整工程备份所需的
   const invalid = await upload(await badArchive.generateAsync({ type: 'nodebuffer' }))
   assert.equal(invalid.status, 400)
   assert.equal(store.listProjects().length, before)
+})
+
+test('导出选集只交付选中的真实字段，导入压平字幕的插画按原样下载', async (t) => {
+  const { request, store, base } = await fixture(t, { seed: true })
+  const project = store.listProjects()[0],
+    route = '/projects/' + project.id
+  const withheld = {
+    label: '未选标签标记',
+    prompt: '未选构图标记',
+    caption: '未选字幕标记',
+    animation: {
+      start: '未选动作起手',
+      action: '未选动作过程',
+      peak: '未选动作高潮',
+      loop: '未选动作收尾',
+    },
+  }
+  Object.assign(project.plan.stickers.at(-1), withheld)
+  project.plan.introduction = '不交付的专辑介绍'
+  project.plan.stickers[2].prompt = '选中项也不交付提示词'
+  await store.saveProject(project)
+  const fetchZip = async (q) => {
+    const r = await fetch(base + '/api' + route + '/export?ids=03' + q)
+    assert.equal(r.status, 200)
+    return Buffer.from(await r.arrayBuffer())
+  }
+  const postZip = async (body) => {
+    const r = await fetch(base + '/api/project-backups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/zip' },
+      body,
+    })
+    assert.equal(r.status, 201, await r.clone().text())
+    return r.json()
+  }
+  const body = await fetchZip('&captions=on'),
+    zip = await JSZip.loadAsync(body)
+  const selection = JSON.parse(await zip.file('manifest.json').async('string'))
+  assert.deepEqual(
+    selection.plan.stickers.map((x) => x.id),
+    ['03'],
+  )
+  assert.equal(selection.schemaVersion, 3)
+  assert.deepEqual(Object.keys(selection.plan).sort(), ['name', 'stickers', 'textMode'])
+  assert.deepEqual(Object.keys(selection.plan.stickers[0]).sort(), ['caption', 'id', 'label'])
+  assert.equal(zip.file('introduction.txt'), null)
+  const markers = [
+    withheld.label,
+    withheld.caption,
+    withheld.prompt,
+    ...Object.values(withheld.animation),
+    project.plan.introduction,
+    project.plan.stickers[2].prompt,
+  ]
+  for (const entry of Object.values(zip.files))
+    if (!entry.dir) {
+      const bytes = await entry.async('nodebuffer')
+      for (const marker of markers)
+        assert.ok(!entry.name.includes(marker) && !bytes.includes(Buffer.from(marker)), entry.name)
+    }
+  const imported = await postZip(body)
+  assert.equal(imported.plan.count, 8)
+  assert.equal(
+    imported.plan.stickers.find((x) => x.id === '03').label,
+    project.plan.stickers[2].label,
+  )
+  for (const marker of markers) assert.ok(!JSON.stringify(imported).includes(marker))
+  for (const format of ['png', 'gif']) {
+    assert.equal(imported.stickers['03'][format].fixedCaption, 'fixed')
+    const bytes = await zip.file('main/03-好耶.' + format).async('nodebuffer')
+    for (const opts of ['captions=off', 'captions=on&position=top']) {
+      const r = await fetch(
+        base +
+          '/api/projects/' +
+          imported.id +
+          '/stickers/03/download?format=' +
+          format +
+          '&' +
+          opts,
+      )
+      assert.equal(r.status, 200)
+      assert.deepEqual(Buffer.from(await r.arrayBuffer()), bytes)
+    }
+  }
+  const editable = await postZip(await fetchZip('&captions=off'))
+  assert.equal(editable.stickers['03'].png.fixedCaption, undefined)
+  const download = async (id, format, options) => {
+    const response = await fetch(
+      base + '/api/projects/' + id + '/stickers/03/download?format=' + format + '&' + options,
+    )
+    assert.equal(response.status, 200)
+    return Buffer.from(await response.arrayBuffer())
+  }
+  for (const format of ['png', 'gif']) {
+    assert.notDeepEqual(
+      await download(editable.id, format, 'captions=on'),
+      await download(editable.id, format, 'captions=off'),
+    )
+  }
+  // Older illustrated archives lack any reliable record of which caption option was exported.
+  selection.schemaVersion = 2
+  selection.plan = project.plan
+  selection.files.forEach((file) => delete file.captionLayer)
+  zip.file('manifest.json', JSON.stringify(selection))
+  const legacy = await postZip(await zip.generateAsync({ type: 'nodebuffer' }))
+  for (const format of ['png', 'gif']) {
+    assert.equal(legacy.stickers['03'][format].fixedCaption, 'unknown')
+    assert.deepEqual(
+      await download(legacy.id, format, 'captions=on'),
+      await zip.file('main/03-好耶.' + format).async('nodebuffer'),
+    )
+  }
+  const restored = await postZip(
+    await (await fetch(base + '/api/projects/' + imported.id + '/backup')).arrayBuffer(),
+  )
+  assert.equal(restored.stickers['03'].png.fixedCaption, 'fixed')
+  const { revision } = await request(route + '/export-check?ids=03&revision=' + project.revision)
+  const options = 'preview=true&revision=' + revision
+  const original = await download(project.id, 'png', options)
+  // A concurrent edit is visible in memory before the atomic rename. The preview still belongs to the committed revision.
+  project.captions = {
+    default: { enabled: false, font: 'system', position: 'top', size: 29, outline: 2 },
+  }
+  if (project.plan.textMode !== 'caption') project.captions.default.enabled = true
+  assert.deepEqual(await download(project.id, 'png', options), original)
+  await store.saveProject(project)
+  assert.notDeepEqual(
+    await download(project.id, 'png', 'preview=true&revision=' + project.revision),
+    original,
+  )
+  for (const url of [
+    '/export-check?ids=03',
+    '/export?ids=03',
+    '/stickers/03/download?format=png&preview=true',
+  ])
+    await request(route + url + '&revision=' + revision, 'GET', undefined, 412)
 })

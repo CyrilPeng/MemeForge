@@ -5,7 +5,7 @@ import sharp from 'sharp'
 import { defaultPlan, MATERIAL_SPECS } from '../server/specs.mjs'
 import { Store } from '../server/store.mjs'
 import { normalizeSticker, motionFrames, encodeGif } from '../server/images.mjs'
-import { fixture, listen, json, readBody } from './helpers.mjs'
+import { confirmedJob, fixture, listen, json, readBody } from './helpers.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
 import { characterPlan } from './sticker-fixtures.mjs'
 import { stickerDownloadName } from '../shared/sticker-download.mjs'
@@ -41,12 +41,12 @@ test('完整流程：规划、角色锁定、PNG、GIF、物料与 ZIP 均可导
   assert.equal(project.plan.character, '', 'AI 提案必须由用户应用后才改变清单')
   project = await request(`/projects/${id}/plan`, 'PUT', proposal)
   await request(`/projects/${id}/jobs`, 'POST', { kind: 'stickers' }, 400)
-  const portraitJob = await request(`/projects/${id}/jobs`, 'POST', { kind: 'portrait' }, 202)
+  const portraitJob = await confirmedJob(request, id, { kind: 'portrait' })
   project = (await waitJob(id, portraitJob.job.id)).project
   assert.equal(project.characterLocked, false)
   await request(`/projects/${id}/jobs`, 'POST', { kind: 'stickers' }, 400)
   project = await request(`/projects/${id}/lock`, 'POST', { locked: true })
-  const staticJob = await request(`/projects/${id}/jobs`, 'POST', { kind: 'stickers' }, 202)
+  const staticJob = await confirmedJob(request, id, { kind: 'stickers' })
   const staticResult = await waitJob(id, staticJob.job.id)
   assert.equal(staticResult.job.status, 'completed', JSON.stringify(staticResult.job.items))
   assert.equal(staticResult.job.calls, 8)
@@ -131,7 +131,7 @@ test('版本与状态：修改角色使旧图失效；部分导出显式选择�
     json(response, { data: [{ b64_json: png.toString('base64') }] })
   })
   await request('/settings', 'PUT', { image: { baseUrl: gateway } })
-  const job = await request(`/projects/${id}/jobs`, 'POST', { kind: 'stickers', ids: ['01'] }, 202)
+  const job = await confirmedJob(request, id, { kind: 'stickers', ids: ['01'] })
   project = (await waitJob(id, job.job.id)).project
   assert.equal(project.stickers['01'].versions.length, 2)
   project = await request(`/projects/${id}/stickers/01/versions/${original.id}`, 'POST')
@@ -206,7 +206,7 @@ test('本机网关允许空密钥并直连，远程生图仍需密钥', async (t
   await request('/settings', 'PUT', { clearKeys: ['image'] })
   const { id } = await request('/projects', 'POST', { count: 8 }, 201)
   await request('/projects/' + id + '/plan', 'PUT', characterPlan())
-  const { job } = await request('/projects/' + id + '/jobs', 'POST', { kind: 'portrait' }, 202)
+  const { job } = await confirmedJob(request, id, { kind: 'portrait' })
   const finished = await waitJob(id, job.id)
   assert.equal(finished.job.status, 'completed')
   assert.deepEqual(received, [
@@ -234,12 +234,7 @@ test('批量失败保留成功项，错误不暴露密钥', async (t) => {
   })
   const list = await request('/projects')
   const project = await request(`/projects/${list[0].id}`)
-  const result = await request(
-    `/projects/${project.id}/jobs`,
-    'POST',
-    { kind: 'stickers', ids: ['01', '02'] },
-    202,
-  )
+  const result = await confirmedJob(request, project.id, { kind: 'stickers', ids: ['01', '02'] })
   const done = await waitJob(project.id, result.job.id)
   assert.equal(done.job.status, 'partial')
   assert.equal(done.job.succeeded, 1)
@@ -274,12 +269,7 @@ test('取消正在请求模型的任务，停止后续调用并保留原素材',
   const list = await request('/projects')
   const project = await request(`/projects/${list[0].id}`)
   const originalId = project.stickers['01'].png.id
-  const result = await request(
-    `/projects/${project.id}/jobs`,
-    'POST',
-    { kind: 'stickers', ids: ['01', '02'] },
-    202,
-  )
+  const result = await confirmedJob(request, project.id, { kind: 'stickers', ids: ['01', '02'] })
   await started
   await request(`/projects/${project.id}/jobs/${result.job.id}/cancel`, 'POST')
   const done = await waitJob(project.id, result.job.id)
@@ -330,10 +320,10 @@ test('宫格模式一次调用可切出八张准确尺寸的独立表情', async
       batchMode: 'grid',
     },
   })
-  const portrait = await request(`/projects/${project.id}/jobs`, 'POST', { kind: 'portrait' }, 202)
+  const portrait = await confirmedJob(request, project.id, { kind: 'portrait' })
   assert.equal((await waitJob(project.id, portrait.job.id)).job.status, 'completed')
   await request(`/projects/${project.id}/lock`, 'POST', { locked: true })
-  const result = await request(`/projects/${project.id}/jobs`, 'POST', { kind: 'stickers' }, 202)
+  const result = await confirmedJob(request, project.id, { kind: 'stickers' })
   const done = await waitJob(project.id, result.job.id)
   assert.equal(done.job.status, 'completed', JSON.stringify(done.job.items))
   assert.equal(calls, 2)
@@ -385,34 +375,19 @@ test('AI GIF 按帧调用并合成；原生接口验证真实 GIF，失败不覆
   })
   const list = await request('/projects')
   const id = list[0].id
-  const ai = await request(
-    `/projects/${id}/jobs`,
-    'POST',
-    { kind: 'gif', ids: ['01'], gifMode: 'ai', frames: 4 },
-    202,
-  )
+  const ai = await confirmedJob(request, id, { kind: 'gif', ids: ['01'], gifMode: 'ai', frames: 4 })
   const aiDone = await waitJob(id, ai.job.id)
   assert.equal(aiDone.job.status, 'completed')
   assert.equal(calls, 4)
   assert.equal(aiDone.project.stickers['01'].gif.inspection.frames, 4)
-  const native = await request(
-    `/projects/${id}/jobs`,
-    'POST',
-    { kind: 'gif', ids: ['01'], gifMode: 'native' },
-    202,
-  )
+  const native = await confirmedJob(request, id, { kind: 'gif', ids: ['01'], gifMode: 'native' })
   const nativeDone = await waitJob(id, native.job.id)
   assert.equal(nativeDone.job.status, 'completed')
   assert.equal(calls, 5)
   assert.equal(nativeDone.project.stickers['01'].gif.inspection.frames, 4)
   const previous = nativeDone.project.stickers['01'].gif.id
   returnStaticForNative = true
-  const invalid = await request(
-    `/projects/${id}/jobs`,
-    'POST',
-    { kind: 'gif', ids: ['01'], gifMode: 'native' },
-    202,
-  )
+  const invalid = await confirmedJob(request, id, { kind: 'gif', ids: ['01'], gifMode: 'native' })
   const invalidDone = await waitJob(id, invalid.job.id)
   assert.equal(invalidDone.job.status, 'failed')
   assert.match(invalidDone.job.error, /必须返回/)

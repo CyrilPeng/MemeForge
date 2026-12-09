@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { isLoopbackUrl } from '../shared/loopback.mjs'
+import { isLoopbackUrl, sameServiceOrigin } from '../shared/loopback.mjs'
 import { MATERIAL_SPECS, WECHAT_APPRECIATION_IDS } from './specs.mjs'
 
 const httpUrl = z
@@ -272,5 +272,9 @@ export function supportsPlanning(settings) {
 }
 
 export function supportsDrawing(settings, endpoint = settings.image.baseUrl) {
-  return Boolean(endpoint && (settings.image.apiKey.trim() || isLoopbackUrl(endpoint)))
+  return Boolean(
+    endpoint &&
+      ((sameServiceOrigin(endpoint, settings.image.baseUrl) && settings.image.apiKey.trim()) ||
+        isLoopbackUrl(endpoint)),
+  )
 }

@@ -238,6 +238,30 @@ select:focus-visible {
   display: flex;
   min-height: 100dvh;
 }
+.navigation-dialog {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: transparent;
+  color: inherit;
+}
+.navigation-dialog::backdrop {
+  background: transparent;
+}
+.mobile-nav-close {
+  position: absolute;
+  right: 4px;
+  top: 2px;
+  min-width: 44px;
+  min-height: 44px;
+}
 .sidebar {
   width: 216px;
   position: fixed;
@@ -1322,6 +1346,7 @@ select:focus-visible {
 .chat-scroll {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: 20px 16px 16px;
   scrollbar-width: thin;
   scrollbar-color: #dfe6d6 transparent;
@@ -3924,8 +3949,8 @@ select:focus-visible {
   }
   .mobile-menu {
     display: inline-flex;
-    width: 34px;
-    height: 34px;
+    width: 44px;
+    height: 44px;
   }
   .topbar {
     height: 59px;

@@ -5,7 +5,8 @@ import GifTimingFields from './GifTimingFields'
 import GifReview from './GifReview'
 import { AnimationFields, isCompleteDesign } from './AnimationDesigns'
 import { api, post, readImageFile } from '../api'
-import { isLoopbackUrl } from '../../shared/loopback.mjs'
+import { isLoopbackUrl, sameServiceOrigin } from '../../shared/loopback.mjs'
+import { acceptsReferenceImages } from '../../shared/image-capabilities.mjs'
 import type { AnimationDesign, JobParameters, Settings } from '../types'
 
 type Options = Required<
@@ -19,6 +20,10 @@ type QuickGifJob = {
   prompt: string
   error?: string
   resultUrl?: string
+  lastSuccessfulUrl?: string
+  gifMode: Options['gifMode']
+  frames: number
+  retryEstimate: { imageCalls: number; planningCalls: number }
   animation?: AnimationDesign
 }
 
@@ -38,9 +43,7 @@ export default function QuickGifModal({
   settings: Settings
   onClose: () => void
 }) {
-  const supportsStoryboard =
-    settings.canDraw &&
-    (settings.image.protocol === 'chat-completions' || settings.image.supportsEdits)
+  const supportsStoryboard = settings.canDraw && acceptsReferenceImages(settings.image)
   const [prompt, setPrompt] = useState('')
   const [image, setImage] = useState<{ name: string; dataUrl: string }>()
   const [options, setOptions] = useState<Options>({
@@ -67,7 +70,7 @@ export default function QuickGifModal({
   const appliedJob = useRef('')
   const generating = job?.status === 'running' || job?.status === 'queued'
   const busy = loading || sending || generating
-  const result = job?.resultUrl
+  const result = job?.resultUrl ?? job?.lastSuccessfulUrl
   const retryable = job?.status === 'failed' || job?.status === 'cancelled'
   useEffect(() => {
     const controller = new AbortController()
@@ -101,7 +104,10 @@ export default function QuickGifModal({
     }
   }, [job?.id, job?.status, job?.animation, submitted?.id])
   const nativeConfigured =
-    settings.gif.endpoint && (settings.image.hasApiKey || isLoopbackUrl(settings.gif.endpoint))
+    settings.gif.endpoint &&
+    ((settings.image.hasApiKey &&
+      sameServiceOrigin(settings.image.baseUrl, settings.gif.endpoint)) ||
+      isLoopbackUrl(settings.gif.endpoint))
   const calls =
     Number(!image) +
     (options.gifMode === 'ai'
@@ -114,7 +120,8 @@ export default function QuickGifModal({
   const invalidDesign = storyboard && Boolean(animation && !isCompleteDesign(animation))
   const previousResult =
     result &&
-    (job.id !== submitted?.id ||
+    (!job?.resultUrl ||
+      job.id !== submitted?.id ||
       submitted.prompt !== prompt.trim() ||
       submitted.reference !== image?.dataUrl ||
       submitted.options !== options ||
@@ -365,19 +372,30 @@ export default function QuickGifModal({
       {retryable && (
         <div className="error-box" role="status">
           <p>{job.error}</p>
+          <p>
+            重试上次的
+            {
+              { ai: 'AI 逐帧', storyboard: 'AI 分镜', native: '原生 GIF', motion: '本地动效' }[
+                job.gifMode
+              ]
+            }{' '}
+            · {job.frames} 帧：预计生图 {job.retryEstimate.imageCalls} 次、LLM 规划{' '}
+            {job.retryEstimate.planningCalls} 次。
+            {job.gifMode === 'ai' && '已完成的单帧未保留，本次会重绘全部帧。'}
+          </p>
           <button
             className="button small secondary"
             disabled={sending}
             onClick={() => void generate(true)}
           >
-            重试上次任务
+            按此估算重试上次任务
           </button>
         </div>
       )}
       <p className="field-note">
         {needsImage
           ? '请上传图片使用本地动效，或先在「模型连接」配置生图服务。'
-          : `预计生图 ${calls} 次${automaticDesign ? '，LLM 规划 1 次' : ''}。`}
+          : `当前新任务预计生图 ${calls} 次${automaticDesign ? '，LLM 规划 1 次' : ''}。`}
         {image && options.gifMode === 'motion' ? '轻动效直接使用上传的图。' : ''}
       </p>
       {error && (

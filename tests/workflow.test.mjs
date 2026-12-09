@@ -5,14 +5,14 @@ import JSZip from 'jszip'
 import { defaultPlan } from '../server/specs.mjs'
 import { normalizeSticker, normalizeStoryboard } from '../server/images.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
-import { connectMockImage, fixture, json, listen, readBody } from './helpers.mjs'
+import { confirmedJob, connectMockImage, fixture, json, listen, readBody } from './helpers.mjs'
 import { characterPlan } from './sticker-fixtures.mjs'
 
 const dataUrl = (png) => 'data:image/png;base64,' + png.toString('base64')
 const projectPath = ({ id }) => '/projects/' + id
 
 async function completeJob(request, waitJob, project, parameters) {
-  const { job } = await request(projectPath(project) + '/jobs', 'POST', parameters, 202)
+  const { job } = await confirmedJob(request, project.id, parameters)
   return waitJob(project.id, job.id)
 }
 
