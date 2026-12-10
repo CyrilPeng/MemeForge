@@ -145,7 +145,10 @@ export class WebdavClient {
   }
 
   head(name) {
-    return this.request('HEAD', this.directory + name, { accept: [404] })
+    return this.request('HEAD', this.directory + name, {
+      accept: [404],
+      headers: { 'Want-Repr-Digest': 'sha-256=10' },
+    })
   }
 
   async put(name, body, { etag, json = false, token, allowLocked = false } = {}) {

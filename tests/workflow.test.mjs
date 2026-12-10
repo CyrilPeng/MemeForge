@@ -129,10 +129,10 @@ test('纯文字预览保留长文案末尾，并支持无定妆的微信动态�
   await completeJob(request, waitJob, project, { kind: 'gif', frames: 4 })
   const material = await completeJob(request, waitJob, project, {
     kind: 'materials',
-    materialMode: 'ai',
+    materialMode: 'wechat',
   })
   assert.equal(material.project.characterLocked, false)
-  assert.equal(material.job.succeeded, 5)
+  assert.equal(material.job.succeeded, 3)
   assert.equal(material.job.estimatedCalls, 0)
   const check = await request(where + '/export-check?profile=wechat-animated')
   assert.equal(check.ready, true, JSON.stringify(check.issues))
@@ -355,6 +355,32 @@ test('四格分镜拒绝整图平移，并将动作帧的文案锁在原位', as
   assert.notDeepEqual(frames[0], frames[1])
 })
 
+test('八帧分镜拒绝七帧停格和跨循环的长停顿，接受细小的连续动作', async () => {
+  const poses = await Promise.all(
+    [0, 4, 8, 13].map((n) =>
+      sharp(Buffer.from(dogSvg(n)))
+        .resize(100)
+        .png()
+        .toBuffer(),
+    ),
+  )
+  const sheet = (sequence) =>
+    sharp({ create: { width: 480, height: 240, channels: 4, background: 'white' } })
+      .composite(
+        sequence.map((pose, i) => ({
+          input: poses[pose],
+          left: 10 + (i % 4) * 120,
+          top: 10 + Math.floor(i / 4) * 120,
+        })),
+      )
+      .png()
+      .toBuffer()
+  const normalize = (image) => normalizeStoryboard(image, '', 'none', { columns: 4, count: 8 })
+  await assert.rejects(normalize(await sheet([0, 0, 0, 0, 0, 0, 0, 1])), /2 种姿势，最长连续 7 格/)
+  await assert.rejects(normalize(await sheet([0, 0, 0, 1, 2, 3, 0, 0])), /最长连续 5 格/)
+  assert.equal((await normalize(await storyboardSheet(8))).frames.length, 8)
+})
+
 test('试跑实际校验方案与参考图，不会把已保存的 Key 发送给新网关', async (t) => {
   const { request, store } = await fixture(t)
   const image = await sharp(Buffer.from(dogSvg(7)))
@@ -539,7 +565,7 @@ test('单张 GIF 可直接使用图片，纯文字贴纸能跳过角色定妆', 
 })
 
 test('微信预检提示缺失的 GIF，压缩超限文件并保留通用素材原图', async (t) => {
-  const { request, base, store } = await fixture(t, { seed: true })
+  const { request, base, store } = await fixture(t, { seed: 'wechat' })
   const [sample] = await request('/projects')
   const where = projectPath(sample)
   const project = store.getProject(sample.id)
@@ -554,6 +580,7 @@ test('微信预检提示缺失的 GIF，压缩超限文件并保留通用素材�
     .toBuffer()
   assert.ok(oversize.length > 500 * 1024)
   project.materials.banner = await store.asset(project.id, 'oversize.png', oversize)
+  project.materials.banner.wechat = true
   const uncompressed = await request(where + '/export-check?profile=wechat-static')
   assert.ok(uncompressed.issues.some((issue) => issue.path === 'banner.png' && issue.blocking))
   const compressed = await request(where + '/export-check?profile=wechat-static&compress=true')

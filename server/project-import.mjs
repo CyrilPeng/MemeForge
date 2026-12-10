@@ -24,6 +24,7 @@ const exportManifest = z.object({
     .array(
       z.object({
         path: z.string().max(250),
+        materialSource: z.enum(['wechat', 'general', 'unknown']).optional(),
         captionLayer: z.enum(['editable', 'fixed', 'unknown']).optional(),
         bytes: z.number().int().positive().max(MAX_PROJECT_ASSET),
       }),
@@ -98,6 +99,7 @@ export async function importStickerArchive(store, entries, signal) {
   const source = await readExport(entries, signal)
   const { plan, profile, demo } = source
   const animated = profile === 'wechat-animated'
+  const materialSources = new Map(source.files.map((file) => [file.path, file.materialSource]))
   const captionLayers = new Map(source.files.map((file) => [file.path, file.captionLayer]))
   function captionProvenance(name) {
     if (plan.textMode === 'text-only') return {}
@@ -213,14 +215,21 @@ export async function importStickerArchive(store, entries, signal) {
   }
   if (!Object.keys(project.stickers).length) throw backupError('素材包缺少可导入的表情主图。')
 
-  for (const { id, filename, width, height } of MATERIAL_SPECS) {
+  for (const { id, filename, width, height, wechat: rule } of MATERIAL_SPECS) {
     const material = await media(filename, width, height)
     if (!material) continue
+    const declaredSource = materialSources.get(filename) ?? 'unknown'
+    const materialSource =
+      declaredSource === 'wechat' && material.asset.inspection.transparent !== rule.transparent
+        ? 'unknown'
+        : declaredSource
+    const wechat = materialSource === 'wechat'
     rememberMaterial(project, id, {
       ...material.asset,
-      wechat: wechatMode,
+      materialSource,
+      wechat,
       sourcePortraitId: null,
-      signature: materialSignature(plan, id, wechatMode),
+      signature: materialSignature(plan, id, wechat),
     })
   }
   if (remaining.size) throw backupError('素材包包含不符合清单或命名规则的文件。')

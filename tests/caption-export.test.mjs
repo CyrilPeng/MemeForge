@@ -6,6 +6,55 @@ import { encodeGif, motionFrames, normalizeSticker } from '../server/images.mjs'
 import { readStickerArtwork } from '../server/captions.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
 import { fixture } from './helpers.mjs'
+import { captionEditBase, captionSettings, rebaseCaptionEdit } from '../shared/sticker-download.mjs'
+
+for (const stickerId of [undefined, '01']) {
+  test(
+    (stickerId ? '单张' : '整套') + '字幕合并跨页修改，同字段冲突不落盘，重试保留另一页的其他字段',
+    async (t) => {
+      const { store, request } = await fixture(t)
+      const project = await store.createProject()
+      const path = '/projects/' + project.id
+      const save = (settings, base, status = 200) =>
+        request(path + '/captions', 'PUT', { settings, base, stickerId }, status)
+      const before = captionEditBase(project, stickerId)
+      await save({ ...before.values, position: 'top' }, before)
+      const merged = await save({ ...before.values, size: 32 }, before)
+      assert.deepEqual(captionSettings(merged, stickerId), {
+        ...before.values,
+        position: 'top',
+        size: 32,
+      })
+      const mine = { ...before.values, size: 38, enabled: true }
+      const changed = await save(mine, before, 409)
+      assert.deepEqual(changed.fields, ['size'])
+      assert.equal(changed.code, 'caption_conflict')
+      assert.equal((await request(path)).revision, merged.revision)
+      const latest = captionEditBase(changed.project, stickerId)
+      await save({ ...latest.values, size: 30, outline: 0 }, latest)
+      const collision = await save(rebaseCaptionEdit(mine, before, latest), latest, 409)
+      const next = captionEditBase(collision.project, stickerId)
+      const accepted = await save(rebaseCaptionEdit(mine, before, next), next)
+      assert.deepEqual(captionSettings(accepted, stickerId), {
+        ...before.values,
+        enabled: true,
+        position: 'top',
+        size: 38,
+        outline: 0,
+      })
+      const reset = await save(null, captionEditBase(accepted, stickerId))
+      assert.deepEqual(captionEditBase(reset, stickerId).overrides, {})
+      if (stickerId) {
+        const defaults = captionEditBase(reset)
+        const inherited = await request(path + '/captions', 'PUT', {
+          base: defaults,
+          settings: { ...defaults.values, size: 20 },
+        })
+        assert.equal(captionSettings(inherited, stickerId).size, 20)
+      }
+    },
+  )
+}
 
 test('单张与批量下载共享固定字幕排版，保留 GIF 时长并按标签命名', async (t) => {
   const { base, request, store } = await fixture(t, { seed: true })
@@ -95,7 +144,7 @@ test('单张与批量下载共享固定字幕排版，保留 GIF 时长并按标
 })
 
 test('微信含义词超限与重复会阻止导出，清单名称能定位数字文件', async (t) => {
-  const { base, request } = await fixture(t, { seed: true })
+  const { base, request } = await fixture(t, { seed: 'wechat' })
   const [sample] = await request('/projects')
   const route = `/projects/${sample.id}`
   const { plan } = await request(route)

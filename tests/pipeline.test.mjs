@@ -278,6 +278,68 @@ test('取消正在请求模型的任务，停止后续调用并保留原素材',
   assert.equal(done.project.stickers['01'].png.id, originalId)
 })
 
+test('取消最后一项写入会保留之前的成品；已提交的结果不被迟到的取消回滚', async (t) => {
+  const { store, request, waitJob } = await fixture(t)
+  const project = await store.createProject({ textMode: 'text-only' })
+  const route = '/projects/' + project.id + '/jobs'
+  const run = (ids) => request(route, 'POST', { kind: 'stickers', ids }, 202)
+  const first = await run(['01', '02'])
+  const existing = (await waitJob(project.id, first.job.id)).project.stickers
+  const asset = store.asset.bind(store)
+  let abandoned
+  const entered = Promise.withResolvers(),
+    release = Promise.withResolvers()
+  store.asset = async (id, name, ...args) => {
+    const result = await asset(id, name, ...args)
+    if (name === 'sticker-02.png') {
+      abandoned = result
+      entered.resolve()
+      await release.promise
+    }
+    return result
+  }
+  const rerun = await run(['01', '02'])
+  try {
+    await entered.promise
+    const current = await request(route + '/' + rerun.job.id + '/cancel', 'POST')
+    assert.equal(current.jobs[0].cancelling, true)
+  } finally {
+    release.resolve()
+    store.asset = asset
+  }
+  const done = await waitJob(project.id, rerun.job.id)
+  assert.equal(done.job.status, 'cancelled')
+  assert.equal(done.job.succeeded, 1)
+  assert.deepEqual(
+    done.job.items.map((v) => v.status),
+    ['completed', 'cancelled'],
+  )
+  assert.notEqual(done.project.stickers['01'].png.id, existing['01'].png.id)
+  assert.equal(done.project.stickers['02'].png.id, existing['02'].png.id)
+  await assert.rejects(store.readAsset(project.id, abandoned), { code: 'ENOENT' })
+  assert.ok((await store.readAsset(project.id, done.project.stickers['01'].png)).length)
+  const save = store.saveProject.bind(store)
+  const committed = Promise.withResolvers(),
+    finish = Promise.withResolvers()
+  store.saveProject = async (state) => {
+    if (state.jobs[0].status === 'running' && state.jobs[0].progress === state.jobs[0].total) {
+      committed.resolve()
+      await finish.promise
+    }
+    return save(state)
+  }
+  const final = await run(['02'])
+  try {
+    await committed.promise
+    const current = await request(route + '/' + final.job.id + '/cancel', 'POST')
+    assert.ok(!current.jobs[0].cancelling)
+  } finally {
+    finish.resolve()
+    store.saveProject = save
+  }
+  assert.equal((await waitJob(project.id, final.job.id)).job.status, 'completed')
+})
+
 test('宫格模式一次调用可切出八张准确尺寸的独立表情', async (t) => {
   const { request, waitJob } = await fixture(t)
   const cells = []
@@ -360,11 +422,19 @@ test('AI GIF 按帧调用并合成；原生接口验证真实 GIF，失败不覆
   const { request, waitJob } = await fixture(t, { seed: true })
   const png = await normalizeSticker(Buffer.from(dogSvg(0)), '收到')
   const nativeGif = await encodeGif(await motionFrames(png, 4), 150)
+  const poses = await Promise.all(
+    [0, 4, 8, 13].map((pose) => normalizeSticker(Buffer.from(dogSvg(pose)), '收到')),
+  )
   let calls = 0,
     returnStaticForNative = false
   const providerUrl = await listen(t, (_request, response) => {
     calls++
-    const bytes = _request.url === '/gifs' && !returnStaticForNative ? nativeGif : png
+    const bytes =
+      _request.url === '/gifs'
+        ? returnStaticForNative
+          ? png
+          : nativeGif
+        : poses[(calls - 1) % poses.length]
     json(response, { data: [{ b64_json: bytes.toString('base64') }] })
   })
   const settings = await request('/settings')

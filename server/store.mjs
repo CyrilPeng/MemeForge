@@ -500,6 +500,27 @@ export class Store {
     return project
   }
 
+  // A cancelled item may have finished writing a file before it became part of
+  // the project. Only consider files created by this job, never an older version.
+  jobAssetWriter(project) {
+    const written = new Set()
+    return {
+      asset: async (id, ...args) => {
+        if (id !== project.id) throw new Error('素材与任务不属于同一份作品。')
+        const asset = await this.asset(id, ...args)
+        written.add(asset.filename)
+        return asset
+      },
+      discardUnused: async () => {
+        for (const asset of projectAssets(project)) written.delete(asset.filename)
+        for (const name of written) {
+          if (path.basename(name) !== name) throw new Error('素材文件名无效。')
+          await fs.rm(path.join(this.projectDirectory(project.id), 'assets', name), { force: true })
+        }
+      },
+    }
+  }
+
   async asset(projectId, name, bytes, { model = '本地处理', demo = false, prompt = '' } = {}) {
     if (!/^[a-z0-9_.-]{1,120}$/i.test(name)) throw new Error('素材文件名无效')
     const directory = path.join(this.projectDirectory(projectId), 'assets')

@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
+import sharp from 'sharp'
 import { createApp } from '../server/index.mjs'
 import { fixture, listen } from './helpers.mjs'
 
@@ -11,7 +12,10 @@ const user = 'sync-test'
 const authorization = 'Basic ' + Buffer.from(user + ':' + password).toString('base64')
 const assetPath = /\/assets\//
 
-async function davFixture(test, { honorConditions = true, supportsLocks = false } = {}) {
+async function davFixture(
+  test,
+  { honorConditions = true, supportsLocks = false, reprDigest = true } = {},
+) {
   const directories = new Set(['/dav/'])
   const files = new Map()
   const locks = new Map()
@@ -78,7 +82,7 @@ async function davFixture(test, { honorConditions = true, supportsLocks = false 
       const etag = supportsLocks
         ? '"length-' + bytes.length + '"'
         : '"' + createHash('sha256').update(bytes).digest('hex') + '"'
-      files.set(name, { bytes, etag })
+      files.set(name, { bytes: dav.onWrite?.(name, bytes) ?? bytes, etag })
       return reply(current ? 204 : 201)
     }
     const file = files.get(name)
@@ -91,6 +95,11 @@ async function davFixture(test, { honorConditions = true, supportsLocks = false 
       return reply(200, method === 'HEAD' ? null : file.bytes, {
         Etag: file.etag,
         'Content-Length': file.bytes.length,
+        ...(reprDigest &&
+          headers['want-repr-digest'] && {
+            'Repr-Digest':
+              'sha-256=:' + createHash('sha256').update(file.bytes).digest('base64') + ':',
+          }),
       })
     }
     return reply(405)
@@ -464,4 +473,44 @@ test('新增素材的图片头有效但像素数据已截断时，不推进云�
   const previous = matching(dav, 'PUT', /catalog\.json$/u).length
   await sync(project.id, undefined, 400)
   assert.equal(matching(dav, 'PUT', /catalog\.json$/u).length, previous)
+})
+
+test('云端对象缺失或等长损坏时，未改和改名的工程均能补传；写坏不发布新版', async (t) => {
+  const [dav, a, b] = await Promise.all([
+    davFixture(t, { reprDigest: false }),
+    fixture(t),
+    fixture(t),
+  ])
+  const sync = await dav.save(a, '本机')
+  const fresh = await dav.save(b, '新设备')
+  const project = await a.store.createProject()
+  const picture = await sharp({
+    create: { width: 32, height: 32, channels: 4, background: '#e56831' },
+  })
+    .png()
+    .toBuffer()
+  const asset = await a.store.asset(project.id, 'reference.png', picture)
+  project.references.push(asset)
+  await a.store.saveProject(project)
+  const id = project.id
+  await sync(id)
+  const object = [...dav.files.keys()].find((name) => assetPath.test(name))
+  const catalog = () => matching(dav, 'PUT', /catalog\.json$/u).length
+  const writes = catalog()
+  const wrong = Buffer.alloc(picture.length, 0x2a)
+  dav.files.get(object).bytes = wrong
+  assert.equal((await sync(id)).status, 'unchanged')
+  assert.deepEqual(dav.files.get(object).bytes, picture)
+  assert.equal(catalog(), writes)
+  dav.files.delete(object)
+  await rename(a, id, '改名后补传')
+  dav.control.onWrite = (name, data) => (name === object ? wrong : data)
+  assert.match((await sync(id, undefined, 502)).error, /内容校验/)
+  assert.equal(catalog(), writes)
+  delete dav.control.onWrite
+  dav.files.delete(object)
+  assert.equal((await sync(id)).status, 'uploaded')
+  assert.equal((await fresh(id)).status, 'downloaded')
+  assert.equal(b.store.getProject(id).plan.name, '改名后补传')
+  assert.deepEqual(await b.store.readAsset(id, asset), picture)
 })

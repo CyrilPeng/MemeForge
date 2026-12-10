@@ -92,8 +92,10 @@ export default function ResumeModal({
           {estimate.needsImageConnection && (
             <p className="field-note">请先在模型连接中配置本次生成所需的生图服务。</p>
           )}
-          {estimate.referenceUnavailable && (
-            <p className="field-note">本次续跑需要参考图编辑，请在模型连接中开启编辑。</p>
+          {estimate.referenceNotice && (
+            <p className="field-note" role="status">
+              {estimate.referenceNotice}
+            </p>
           )}
         </>
       ) : (

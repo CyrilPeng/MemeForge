@@ -63,6 +63,7 @@ const asset = assetFile.extend({
   captionEditable: z.literal(true).optional(),
   stale: z.boolean().optional(),
   wechat: z.boolean().optional(),
+  materialSource: z.enum(['wechat', 'general', 'unknown']).optional(),
   storyboard: assetFile.optional(),
   sourcePortraitId: id.nullish(),
   sourcePngId: id.optional(),
@@ -165,8 +166,8 @@ export const projectSnapshotSchema = z.object({
   animationDrafts: z.record(stickerId, animationSchema).default({}),
   captions: z
     .object({
-      default: captionSettingsSchema.optional(),
-      stickers: z.record(stickerId, captionSettingsSchema).optional(),
+      default: captionSettingsSchema.partial().optional(),
+      stickers: z.record(stickerId, captionSettingsSchema.partial()).optional(),
     })
     .optional(),
 })
@@ -199,6 +200,9 @@ export function validateProjectAssets(project, assets) {
     [...references].some((name) => !listed.has(name))
   )
     throw backupError('工程的素材清单不完整。')
+  for (const asset of projectAssets(project))
+    if (listed.get(asset.filename).size !== asset.bytes)
+      throw backupError('工程记录与素材大小不符：' + asset.filename)
   for (const portraitId of [project.selectedPortraitId, project.candidatePortraitId])
     if (portraitId && !project.portraits.some(({ id }) => id === portraitId))
       throw backupError('工程缺少选定的定妆图。')
@@ -207,11 +211,15 @@ export function validateProjectAssets(project, assets) {
 export async function validateProjectAsset(bytes, file) {
   if (bytes.length !== file.size || projectDigest(bytes) !== file.sha256)
     throw backupError('工程素材的 SHA-256 校验失败。')
+  await inspectProjectImage(bytes, file.filename)
+}
+
+async function inspectProjectImage(bytes, filename) {
   try {
     const image = sharp(bytes, { animated: true, limitInputPixels: 30_000_000, failOn: 'warning' })
     const metadata = await image.metadata()
     if (
-      metadata.format !== file.filename.split('.').at(-1) ||
+      metadata.format !== filename.split('.').at(-1) ||
       metadata.width * metadata.height > 30_000_000
     )
       throw new Error('图片格式或尺寸错误')
@@ -231,13 +239,25 @@ export async function createProjectBackup(store, project, signal) {
   let total = 0
   for (const filename of names) {
     signal?.throwIfAborted()
-    const bytes = await store.readAsset(project.id, { filename })
+    const bytes = await store.readAsset(project.id, { filename }).catch((error) => {
+      if (error.code === 'ENOENT') throw backupError('无法备份，缺少素材：' + filename)
+      throw error
+    })
     total += bytes.length
-    if (!bytes.length || bytes.length > MAX_PROJECT_ASSET || total >= PROJECT_BACKUP_LIMIT)
+    if (!bytes.length) throw backupError('无法备份，素材为空：' + filename)
+    if (bytes.length > MAX_PROJECT_ASSET || total >= PROJECT_BACKUP_LIMIT)
       throw backupError('工程素材超过备份大小限制。', 413)
-    assets.push({ filename, size: bytes.length, sha256: projectDigest(bytes) })
+    const file = { filename, size: bytes.length, sha256: projectDigest(bytes) }
+    try {
+      await inspectProjectImage(bytes, filename)
+    } catch (error) {
+      throw backupError('无法备份「' + filename + '」：' + error.message)
+    }
+    assets.push(file)
     zip.file('assets/' + filename, bytes, { createFolders: false })
   }
+  validateProjectAssets(snapshot, assets)
+  signal?.throwIfAborted()
   const manifest = JSON.stringify({
     format: 'Meme Forge Project',
     version: 1,

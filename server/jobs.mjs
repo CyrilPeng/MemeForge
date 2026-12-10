@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import sharp from 'sharp'
+import { materialReady } from '../shared/material-readiness.mjs'
 import { acceptsReferenceImages } from '../shared/image-capabilities.mjs'
 import { MATERIAL_SPECS, selectedAppreciationIds } from './specs.mjs'
 import {
@@ -38,7 +39,7 @@ function wechatMaterialTargets(project, ids) {
   return MATERIAL_SPECS.filter(({ id, wechat }) => {
     if (ids) return ids.includes(id)
     const asset = project.materials[id]
-    return (wechat.required || optional.has(id)) && (!asset?.wechat || asset.stale)
+    return (wechat.required || optional.has(id)) && !materialReady(asset, true)
   })
 }
 
@@ -152,10 +153,25 @@ export function estimateJob(project, parameters, settings, resumeOf) {
       : 0
   const native = parameters.kind === 'gif' && parameters.gifMode === 'native'
   const imageEndpoint = native ? settings.gif.endpoint : settings.image.baseUrl
-  const referenceUnavailable =
-    parameters.kind === 'gif' &&
-    ['ai', 'storyboard'].includes(parameters.gifMode) &&
-    !acceptsReferenceImages(settings.image)
+  const cannotEdit = calls > 0 && !native && !acceptsReferenceImages(settings.image)
+  const animatedReference =
+    parameters.kind === 'gif' && ['ai', 'storyboard'].includes(parameters.gifMode)
+  const hasCharacterImage = Boolean(project.references.length || project.selectedPortraitId)
+  const portraitOnly =
+    parameters.kind === 'portrait' && !project.plan.character.trim() && hasCharacterImage
+  const referenceUnavailable = cannotEdit && (animatedReference || portraitOnly)
+  const usesReference = calls > 0 && (parameters.kind === 'gif' || hasCharacterImage)
+  const referenceNotice = !cannotEdit
+    ? usesReference
+      ? '本次会向模型发送角色或表情底图作为参考。'
+      : null
+    : animatedReference
+      ? '这种动图需要参考图编辑，请更换连接或选择本地轻动效。'
+      : portraitOnly
+        ? '当前接口不能读取上传的角色图。请开启参考图编辑，或填写角色描述后使用文生图。'
+        : hasCharacterImage
+          ? '这次只会发送文字描述，不会发送参考图或定妆图，角色外观可能改变。'
+          : null
   const estimate = {
     targets,
     calls,
@@ -163,6 +179,7 @@ export function estimateJob(project, parameters, settings, resumeOf) {
     planningCalls,
     needsImageConnection: calls > 0 && !supportsDrawing(settings, imageEndpoint),
     referenceUnavailable,
+    referenceNotice,
     model: calls ? settings.image.model : '本地处理',
     planningModel: planningCalls ? settings.chat.model : null,
     connection: calls
@@ -207,7 +224,11 @@ export function estimateJob(project, parameters, settings, resumeOf) {
 
 function requireReady(project, parameters, store) {
   if (parameters.kind === 'portrait') {
-    if (!project.plan.character.trim() && !project.references.length)
+    if (
+      !project.plan.character.trim() &&
+      !project.references.length &&
+      !store.activePortrait(project)
+    )
       throw Object.assign(new Error('请先填写角色描述或上传参考图。'), { status: 400 })
     return
   }
@@ -280,6 +301,8 @@ export class JobRunner {
     const estimate = estimateJob(project, parameters, settings, resumeOf)
     if (estimateId !== undefined && estimateId !== estimate.estimateId)
       throw new EstimateConflict(estimate)
+    if (estimate.referenceUnavailable)
+      throw Object.assign(new Error(estimate.referenceNotice), { status: 400 })
     requireReady(project, parameters, this.store)
     if (!estimate.targets.length)
       throw Object.assign(new Error('没有待生成的项目。可选择一张表情或物料重新生成。'), {
@@ -317,6 +340,7 @@ export class JobRunner {
     const controller = new AbortController()
     const context = {
       project,
+      writer: this.store.jobAssetWriter(project),
       job,
       settings,
       plan: structuredClone(project.plan),
@@ -400,12 +424,15 @@ export class JobRunner {
     const job = project.jobs.find((item) => item.id === id)
     if (!job) throw Object.assign(new Error('找不到任务'), { status: 404 })
     if (!['queued', 'running'].includes(job.status)) return job
+    // Once all results have been accepted, a late cancel cannot undo them.
+    if (job.progress === job.total) return job
     this.controllers.get(id)?.abort()
     if (job.status === 'queued') {
       job.status = 'cancelled'
+      for (const item of job.items) item.status = 'cancelled'
       job.finishedAt = new Date().toISOString()
     }
-    job.cancelling = true
+    job.cancelling = job.status === 'running'
     await this.store.saveProject(project)
     return job
   }
@@ -467,6 +494,10 @@ export class JobRunner {
       if (job.status === 'failed')
         job.error = job.items.find((item) => item.error)?.error || '生成失败，可以重新尝试。'
     } catch (error) {
+      if (controller.signal.aborted)
+        await context.writer
+          .discardUnused()
+          .catch(() => console.error('未能清理已取消任务的未采用素材。'))
       job.status = controller.signal.aborted ? 'cancelled' : 'failed'
       job.error = safeProviderError(error, settings)
       for (const item of job.items)
@@ -501,6 +532,7 @@ export class JobRunner {
   }
 
   async references(context, { stickerSource } = {}) {
+    if (!acceptsReferenceImages(context.settings.image)) return []
     const references = []
     if (stickerSource) references.push({ bytes: stickerSource })
     if (context.portrait)
@@ -534,13 +566,14 @@ export class JobRunner {
     const sticker = context.plan.stickers.find((candidate) => candidate.id === item.id)
     const usesModel = context.plan.textMode !== 'text-only'
     const artwork = usesModel && !grid ? await prepareArtwork(source) : null
-    return saveStaticSticker(this.store, context.project, sticker, artwork?.bytes || source, {
+    return saveStaticSticker(context.writer, context.project, sticker, artwork?.bytes || source, {
+      signal: context.controller.signal,
       model: usesModel ? context.settings.image.model : '本地排版',
       source:
         grid?.asset ||
         (artwork &&
           (await saveArtworkSource(
-            this.store,
+            context.writer,
             context.project.id,
             `sticker-${item.id}-original.png`,
             artwork,
@@ -559,11 +592,12 @@ export class JobRunner {
       const prompt = `Original character design for a consistent sticker pack. ${plan.character}. ${plan.style}. ${parameters.note}. Full body, one character only, readable expressive face, iconic silhouette, centered, transparent background or pure white. No text, no watermark, no character sheet.`
       const source = await this.image(context, prompt, '角色定妆', await this.references(context))
       const png = await normalizePortrait(source)
-      const asset = await this.store.asset(project.id, 'portrait.png', png, {
+      const asset = await context.writer.asset(project.id, 'portrait.png', png, {
         model: settings.image.model,
         prompt,
       })
       asset.inspection = await checkImage(png, 768, 768)
+      context.controller.signal.throwIfAborted()
       project.portraits.push(asset)
       project.candidatePortraitId = asset.id
     }
@@ -630,7 +664,7 @@ export class JobRunner {
         },
         onUsage,
       })
-      const asset = await this.store.asset(project.id, `sticker-${item.id}.gif`, gif, {
+      const asset = await context.writer.asset(project.id, `sticker-${item.id}.gif`, gif, {
         model: parameters.gifMode === 'motion' ? '本地轻动效' : settings.image.model,
       })
       asset.inspection = await checkImage(gif, 240, 240, { gif: true })
@@ -641,12 +675,13 @@ export class JobRunner {
       asset.sourcePngId = sourcePng.id
       if (parameters.gifMode !== 'motion') asset.animationSignature = animationSignature(animation)
       if (storyboard) {
-        asset.storyboard = await this.store.asset(
+        asset.storyboard = await context.writer.asset(
           project.id,
           `sticker-${item.id}-storyboard.png`,
           storyboard,
         )
       }
+      signal.throwIfAborted()
       if (
         designsAction &&
         animationSignature(sticker.animation) !== animationSignature(animation)
@@ -676,7 +711,9 @@ export class JobRunner {
     const stickerReference =
       (appreciation || (compact && callsModel)) && wechatMaterialReference(project, plan, spec.id)
     const stickerSource =
-      stickerReference && (await readStickerArtwork(this.store, project, stickerReference.asset))
+      stickerReference &&
+      (!callsModel || acceptsReferenceImages(settings.image)) &&
+      (await readStickerArtwork(this.store, project, stickerReference.asset))
     const palette = wechat ? wechatPalette(project.id) : undefined
     const prompt = !callsModel
       ? ''
@@ -735,11 +772,12 @@ export class JobRunner {
       }
     }
     controller.signal.throwIfAborted()
-    const asset = await this.store.asset(project.id, spec.filename, png, {
+    const asset = await context.writer.asset(project.id, spec.filename, png, {
       model: callsModel ? settings.image.model : '本地排版',
       prompt,
     })
     asset.inspection = inspection
+    asset.materialSource = wechat ? 'wechat' : 'general'
     if (wechat) asset.wechat = true
     if (contentHash) asset.contentHash = contentHash
     if (fingerprint) asset.artworkInfo = { opaque: !inspection.transparent, fingerprint }
@@ -748,6 +786,7 @@ export class JobRunner {
       asset.sourcePortraitId = portrait.id
       asset.signature = materialSignature(plan, spec.id, wechat)
     }
+    controller.signal.throwIfAborted()
     rememberMaterial(project, spec.id, asset)
   }
 
@@ -787,7 +826,12 @@ export class JobRunner {
         )
         const artwork = await prepareArtwork(source)
         const cells = gridCells(artwork, group.length, columns)
-        const asset = await saveArtworkSource(this.store, project.id, 'sticker-sheet.png', artwork)
+        const asset = await saveArtworkSource(
+          context.writer,
+          project.id,
+          'sticker-sheet.png',
+          artwork,
+        )
         for (const [index, item] of group.entries()) {
           controller.signal.throwIfAborted()
           const cell = cells[index]
@@ -797,6 +841,7 @@ export class JobRunner {
             item.status = 'completed'
             job.succeeded++
           } catch (error) {
+            if (controller.signal.aborted) throw error
             item.status = 'failed'
             item.error = safeProviderError(error, context.settings)
           }

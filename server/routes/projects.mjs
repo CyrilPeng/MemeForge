@@ -2,7 +2,10 @@ import express from 'express'
 import { randomUUID } from 'node:crypto'
 import sharp from 'sharp'
 import { z } from 'zod'
-import { confirmImportedBanner, reconcileVersions } from '../versions.mjs'
+import { captionEditBase, mergeCaptionEdit } from '../../shared/sticker-download.mjs'
+import { checkImage } from '../images.mjs'
+import { MATERIAL_SPECS } from '../specs.mjs'
+import { confirmImportedMaterial, reconcileVersions } from '../versions.mjs'
 import { readImageUpload } from '../sticker-assets.mjs'
 import {
   animationSchema,
@@ -29,6 +32,9 @@ const captionPreferencesBody = z.object({
     .regex(/^\d{2}$/u)
     .optional(),
   settings: captionSettingsSchema.nullable(),
+  base: z
+    .object({ values: captionSettingsSchema, overrides: captionSettingsSchema.partial() })
+    .optional(),
 })
 
 export function registerProjects(app, context) {
@@ -128,7 +134,9 @@ export function registerProjects(app, context) {
       response.json(project)
     })
   })
-  app.post('/api/projects/:id/materials/banner/confirm', async (request, response) => {
+  app.post('/api/projects/:id/materials/:materialId/confirm', async (request, response) => {
+    const spec = MATERIAL_SPECS.find((entry) => entry.id === request.params.materialId)
+    if (!spec) return response.status(404).json({ error: '找不到这项物料。' })
     const project = store.getProject(request.params.id)
     const { assetId, revision } = z
       .object({ assetId: z.uuid(), revision: z.number().int().nonnegative() })
@@ -137,10 +145,22 @@ export function registerProjects(app, context) {
       const updated = structuredClone(project)
       if (
         revision !== project.revision ||
-        assetId !== project.materials.banner?.id ||
-        !confirmImportedBanner(updated)
+        assetId !== project.materials[spec.id]?.id ||
+        !confirmImportedMaterial(updated, spec.id)
       )
-        return response.status(409).json({ error: '横幅或作品已更新，请核对当前预览。', project })
+        return response.status(409).json({ error: '物料或作品已更新，请核对当前预览。', project })
+      const asset = updated.materials[spec.id]
+      const bytes = await store.readAsset(project.id, asset)
+      let info
+      try {
+        info = await checkImage(bytes, spec.width, spec.height)
+      } catch {
+        return response
+          .status(422)
+          .json({ error: spec.name + '须为可读取的 ' + spec.width + '×' + spec.height + ' PNG。' })
+      }
+      if (info.transparent !== spec.wechat.transparent)
+        return response.status(422).json({ error: spec.name + '的透明背景不符合微信要求。' })
       await store.saveProject(updated)
       Object.assign(project, updated)
       response.json(project)
@@ -381,23 +401,40 @@ export function registerProjects(app, context) {
   })
   app.put('/api/projects/:id/captions', async (request, response) => {
     const project = store.getProject(request.params.id)
-    const { stickerId, settings } = captionPreferencesBody.parse(request.body)
-    if (stickerId && !project.plan.stickers.some(({ id }) => id === stickerId))
-      throw Object.assign(new Error('找不到这张表情。'), { status: 404 })
-    response.json(
-      await editProject(project, async () => {
-        const captions = structuredClone(project.captions ?? {})
-        if (stickerId) {
-          captions.stickers ??= {}
-          if (settings) captions.stickers[stickerId] = settings
-          else delete captions.stickers[stickerId]
-        } else if (settings) captions.default = settings
-        else delete captions.default
-        const updated = { ...project, captions }
-        await store.saveProject(updated)
-        Object.assign(project, updated)
-        return project
-      }),
-    )
+    const { stickerId, settings, base } = captionPreferencesBody.parse(request.body)
+    await editProject(project, async () => {
+      if (stickerId && !project.plan.stickers.some(({ id }) => id === stickerId))
+        throw Object.assign(new Error('找不到这张表情。'), { status: 404 })
+      const latest = captionEditBase(project, stickerId)
+      // Older clients send a whole replacement; current clients send the edit's baseline.
+      const { overrides, conflicts } = base
+        ? mergeCaptionEdit(settings, base, latest)
+        : { overrides: settings ?? {}, conflicts: [] }
+      if (conflicts.length)
+        return response.status(409).json({
+          code: 'caption_conflict',
+          fields: conflicts,
+          project,
+          error: '其他窗口修改了同一项字幕设置，请选择要保留的值。',
+        })
+      if (
+        Object.keys({ ...overrides, ...latest.overrides }).every(
+          (key) => overrides[key] === latest.overrides[key],
+        )
+      )
+        return response.json(project)
+      const captions = structuredClone(project.captions ?? {})
+      const keep = Object.keys(overrides).length > 0
+      if (stickerId) {
+        captions.stickers ??= {}
+        if (keep) captions.stickers[stickerId] = overrides
+        else delete captions.stickers[stickerId]
+      } else if (keep) captions.default = overrides
+      else delete captions.default
+      const updated = { ...project, captions }
+      await store.saveProject(updated)
+      Object.assign(project, updated)
+      response.json(project)
+    })
   })
 }

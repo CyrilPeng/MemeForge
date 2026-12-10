@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { chromium, until } from './chromium.mjs'
+import { listenForFetch } from '../loopback-server.mjs'
 
 // Each scope drains its own gates, tabs and listeners, including on assertion failures.
 export async function scope(work) {
@@ -69,10 +70,7 @@ export async function listen(defer, handle) {
         res.end()
       })
   })
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', resolve)
-  })
+  const origin = await listenForFetch(server)
   defer(async () => {
     await new Promise((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()))
@@ -80,7 +78,7 @@ export async function listen(defer, handle) {
     })
     if (errors.length) throw new AggregateError(errors, '回环夹具出错')
   })
-  return 'http://127.0.0.1:' + server.address().port
+  return origin
 }
 
 function gate(defer, label) {
@@ -147,7 +145,7 @@ export async function fixture({ browser, root }, name, defer) {
   assert.equal(await fs.realpath(store.directory), await fs.realpath(dataDirectory))
   const a =
     name.startsWith('design-') ||
-    ['mobile', 'export-revision', 'single-download-revision'].includes(name)
+    ['mobile', 'export-revision', 'single-download-revision', 'caption-merge'].includes(name)
       ? await (await import('../sticker-fixtures.mjs')).seedLegacyProject(store)
       : await store.createProject({
           name: '临时甲',

@@ -1,3 +1,4 @@
+import { materialReady, materialSource } from '../shared/material-readiness.mjs'
 import JSZip from 'jszip'
 import sharp from 'sharp'
 import {
@@ -83,11 +84,7 @@ async function prepareExport(
         required,
       )
     if (transparent !== undefined && inspection.transparent !== transparent)
-      issue(
-        path,
-        transparent ? '需要透明背景。' : '建议填充不透明的背景。',
-        transparent && required,
-      )
+      issue(path, transparent ? '需要透明背景。' : '需要不透明的背景。', required)
     if (
       wechat &&
       gif &&
@@ -191,10 +188,14 @@ async function prepareExport(
     const rule = wechat ? spec.wechat : undefined
     const required = Boolean(rule?.required)
     if (wechat && !required && !optional.has(spec.id)) continue
-    if (!asset || asset.stale) {
+    if (!materialReady(asset, wechat)) {
       issue(
         spec.filename,
-        '请准备' + spec.name + '（' + spec.width + '×' + spec.height + '）。',
+        wechat && asset && !asset.stale
+          ? materialSource(asset) === 'unknown'
+            ? '请核对导入的' + spec.name + '是否适合当前微信专辑。'
+            : '当前是通用' + spec.name + '，请生成该专辑的微信版。'
+          : '请准备' + spec.name + '（' + spec.width + '×' + spec.height + '）。',
         required,
       )
       continue
@@ -207,6 +208,7 @@ async function prepareExport(
         spec.height,
         { ...rule, required },
       )
+      files.at(-1).materialSource = materialSource(asset)
     } catch (error) {
       issue(spec.filename, error.message, required)
     }

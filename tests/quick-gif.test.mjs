@@ -23,6 +23,8 @@ test('单张动图底图检查点跨服务重启保留，重试直接绘制分�
   const poses = await Promise.all(
     [
       [63, 118],
+      [78, 95],
+      [124, 75],
       [151, 55],
     ].map(([x, y]) =>
       sharp(
@@ -39,7 +41,7 @@ test('单张动图底图检查点跨服务重启保留，重试直接绘制分�
   })
     .composite(
       Array.from({ length: 8 }, (_, index) => ({
-        input: poses[Math.floor(index / 4)],
+        input: poses[Math.floor(index / 2)],
         left: 200 * (index % 4),
         top: 200 * Math.floor(index / 4),
       })),
@@ -107,7 +109,7 @@ test('单张动图底图检查点跨服务重启保留，重试直接绘制分�
   const meta = await sharp(gif, { animated: true }).metadata()
   assert.equal(meta.pages, 8)
   const review = await restarted(completed.resultUrl.slice(4) + '/frames')
-  assert.deepEqual(review.repeated, [2, 3, 4, 6, 7, 8])
+  assert.deepEqual(review.repeated, [2, 4, 6, 8])
   const first = await fetch(restartedBase + completed.resultUrl + '/frames?frame=1')
   const last = await fetch(restartedBase + completed.resultUrl + '/frames?frame=8')
   assert.match(first.headers.get('content-type'), /image\/png/)
@@ -178,13 +180,20 @@ test('新任务失败或取消、窗口重开和进程重启均可取回上次 G
 
 test('独立逐帧末帧失败：重试显示原任务的十六次请求，并与真实请求数一致', async (t) => {
   const { request } = await fixture(t)
-  const png = await sharp(Buffer.from(dogSvg())).png().toBuffer()
+  const poses = await Promise.all(
+    [0, 4, 5, 6, 7, 8, 10, 13].map((n) =>
+      sharp(Buffer.from(dogSvg(n)))
+        .png()
+        .toBuffer(),
+    ),
+  )
+  const png = poses[0]
   let edits = 0
   const gateway = await listen(t, async (req, res) => {
     await readBody(req)
     assert.equal(req.url, '/images/edits')
     if (++edits === 16) json(res, { error: { message: '最后一帧测试故障' } }, 503)
-    else json(res, { data: [{ b64_json: png.toString('base64') }] })
+    else json(res, { data: [{ b64_json: poses[(edits - 1) % poses.length].toString('base64') }] })
   })
   await request('/settings', 'PUT', { image: { baseUrl: gateway, supportsEdits: true } })
   const started = await request(

@@ -15,6 +15,40 @@ export function captionSettings(project, stickerId) {
   }
 }
 
+export function captionEditBase(project, stickerId) {
+  const overrides = stickerId ? project.captions?.stickers?.[stickerId] : project.captions?.default
+  return { values: captionSettings(project, stickerId), overrides: { ...overrides } }
+}
+
+const captionKeys = Object.keys(DEFAULT_CAPTION)
+
+export function rebaseCaptionEdit(desired, base, latest) {
+  if (desired === null) return null
+  const rebased = { ...latest.values }
+  for (const key of captionKeys) if (desired[key] !== base.values[key]) rebased[key] = desired[key]
+  return rebased
+}
+
+export function mergeCaptionEdit(desired, base, latest) {
+  const overrides = { ...latest.overrides }
+  const conflicts = []
+  for (const key of captionKeys) {
+    if (desired === null) {
+      if (!Object.hasOwn(overrides, key)) continue
+      if (overrides[key] !== base.overrides[key]) conflicts.push(key)
+      else delete overrides[key]
+    } else if (desired[key] !== base.values[key]) {
+      if (
+        desired[key] !== latest.values[key] &&
+        (overrides[key] !== base.overrides[key] || latest.values[key] !== base.values[key])
+      )
+        conflicts.push(key)
+      else overrides[key] = desired[key]
+    }
+  }
+  return { overrides, conflicts }
+}
+
 export function stickerDownloadName({ id, label }) {
   const safe = label
     .normalize('NFC')

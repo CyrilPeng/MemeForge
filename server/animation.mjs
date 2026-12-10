@@ -1,5 +1,7 @@
 import sharp from 'sharp'
 import {
+  artworkFingerprint,
+  checkMotionPoses,
   encodeGif,
   motionFrames,
   normalizeNativeGif,
@@ -167,5 +169,6 @@ export async function renderStickerGif({
     frames.push(await normalizeSticker(artwork, caption, textMode, { trim: false }))
   }
   await onStage?.('encoding')
+  checkMotionPoses(await Promise.all(frames.map(artworkFingerprint)))
   return { buffer: await encodeGif(frames, options.delay), frames: frames.length }
 }

@@ -139,9 +139,17 @@ async function ensureRemoteAsset(client, file, readBytes) {
   async function complete(head) {
     if (head.status === 404) return false
     const length = head.response.headers.get('content-length')
-    if (length !== null) return Number(length) === file.size
-    const { bytes } = await client.get(name, file.size)
-    return bytes.length === file.size && projectDigest(bytes) === file.sha256
+    if (length !== null && Number(length) !== file.size) return false
+    // Repr-Digest describes the stored representation; an ETag or a length alone does not.
+    const digest = head.response.headers
+      .get('repr-digest')
+      ?.split(',')
+      .map((field) => field.trim())
+      .find((field) => /^sha-256=:[a-zA-Z0-9+/]{43}=:$/.test(field))
+    if (digest)
+      return digest === 'sha-256=:' + Buffer.from(file.sha256, 'hex').toString('base64') + ':'
+    const { bytes, status } = await client.get(name, file.size, { optional: true })
+    return status !== 404 && bytes.length === file.size && projectDigest(bytes) === file.sha256
   }
   if (await complete(first)) return
   await client.withWriteLock(name, async (token) => {
@@ -152,7 +160,11 @@ async function ensureRemoteAsset(client, file, readBytes) {
       if (bytes.length !== file.size || projectDigest(bytes) !== file.sha256)
         throw webdavError('素材在同步期间发生变化，请重新同步。', 409)
       const etag = head.status === 404 ? undefined : strongEtag(head.response)
-      if (await client.put(name, bytes, { etag, token })) return
+      if (await client.put(name, bytes, { etag, token })) {
+        if (!(await complete(await client.head(name))))
+          throw webdavError('云端写入后未通过内容校验：' + file.filename)
+        return
+      }
       head = await client.head(name)
     }
     throw webdavError('素材正在被其他设备更新，请重新同步。', 409)
@@ -200,6 +212,7 @@ async function localSnapshot(store, project, client, base) {
     project: snapshot,
     assets,
   })
+  validateProjectAssets(payload.project, payload.assets)
   return createLocalVersion({ state, ...payload }, project.plan.name, project.updatedAt)
 }
 
@@ -395,24 +408,24 @@ export class ProjectSync {
     return { connection: scope, local, cloud }
   }
 
-  async upload(client, catalog, id, local, remote) {
-    const previous = remote && (await readRevision(client, id, remote))
-    const uploaded = new Set(previous?.assets?.map(({ sha256 }) => sha256))
+  async ensureAssets(client, id, local) {
     const files = local.snapshot.assets ?? []
     this.progress = { id, phase: 'uploading', done: 0, total: files.length }
     const inflight = new Map()
     await forEachConcurrently(files, 3, async (file) => {
-      if (!uploaded.has(file.sha256)) {
-        let task = inflight.get(file.sha256)
-        if (!task) {
-          task = ensureRemoteAsset(client, file, () => this.store.readAsset(id, file))
-          inflight.set(file.sha256, task)
-        }
-        await task
-        uploaded.add(file.sha256)
+      let task = inflight.get(file.sha256)
+      if (!task) {
+        task = ensureRemoteAsset(client, file, () => this.store.readAsset(id, file))
+        inflight.set(file.sha256, task)
       }
+      await task
       this.progress.done++
     })
+  }
+
+  async upload(client, catalog, id, local, remote) {
+    if (remote) await readRevision(client, id, remote)
+    await this.ensureAssets(client, id, local)
     const entry = {
       ...local.info,
       revision: randomUUID(),
@@ -517,7 +530,13 @@ export class ProjectSync {
       })
       return { status, state: next.state, copyId }
     }
-    if (local?.info.hash === remote?.hash && remote) return finish('unchanged', remote, project)
+    if (local && remote && local.info.hash === remote.hash) {
+      if (!project || base?.revision !== remote.revision) await readRevision(client, id, remote)
+      await this.ensureAssets(client, id, local)
+      if ((await readCatalog(client)).data.projects[id]?.revision !== remote.revision)
+        throw webdavError('核验期间云端版本已更新，请重新同步。', 409)
+      return finish('unchanged', remote, project)
+    }
 
     const freshChoice =
       resolution &&

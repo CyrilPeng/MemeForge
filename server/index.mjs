@@ -155,18 +155,18 @@ export async function createApp({
         publicOrigin,
         trustedProxyIp,
       )
-    if (matchesWorkspaceAuthorization(authorization, authentication)) {
-      if (address) authenticationLimiter.clear(address)
-      return next()
-    }
     if (address) {
       const retryAfter = authenticationLimiter.retryAfter(address)
       if (retryAfter) {
         response.setHeader('Retry-After', String(retryAfter))
         return response.status(429).json({ error: '登录尝试过于频繁，请稍后再试。' })
       }
-      authenticationLimiter.recordFailure(address)
     }
+    if (matchesWorkspaceAuthorization(authorization, authentication)) {
+      if (address) authenticationLimiter.clear(address)
+      return next()
+    }
+    if (address) authenticationLimiter.recordFailure(address)
     response.setHeader('WWW-Authenticate', 'Basic realm="Meme Forge", charset="UTF-8"')
     return response.status(401).json({ error: '请输入工作台的用户名和密码。' })
   })

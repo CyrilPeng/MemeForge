@@ -28,7 +28,7 @@ export async function saveStaticSticker(
   project,
   item,
   artwork,
-  { model, demo = false, source, crop = fullCrop, clipEdges = [] },
+  { model, demo = false, source, crop = fullCrop, clipEdges = [], signal },
 ) {
   const plan = project.plan
   const signature = stickerSignature(plan, item)
@@ -60,6 +60,7 @@ export async function saveStaticSticker(
       repairSource,
       bakedCaption: false,
     })
+    signal?.throwIfAborted()
     state.png = asset
     state.versions.push({ ...asset, type: 'png' })
     state.stale = false
@@ -70,6 +71,7 @@ export async function saveStaticSticker(
     if (plan.textMode === 'text-only') reconcileMaterials(project)
     return asset
   } catch (error) {
+    signal?.throwIfAborted()
     if (repairSource) {
       state.repairSource = repairSource
       state.qualityIssue = error.message

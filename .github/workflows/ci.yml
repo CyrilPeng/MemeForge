@@ -48,5 +48,6 @@ jobs:
         with:
           name: meme-forge-web
           path: dist/
+          overwrite: true
           if-no-files-found: error
           retention-days: 7

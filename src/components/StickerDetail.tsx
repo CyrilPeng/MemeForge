@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react'
 import { Check, Clapperboard, Download, History, ImagePlus, RotateCcw } from 'lucide-react'
 import Modal from './Modal'
+import { useCaptionSave, type SaveCaptions } from './useCaptionSave'
 import StickerRepair from './StickerRepair'
 import GifReview from './GifReview'
 import { CaptionFields, StickerDownloadPreview } from './CaptionFields'
@@ -34,7 +35,7 @@ export default function StickerDetail({
   onRestore: (asset: Asset) => Promise<void>
   onRepair: (repair: Repair) => Promise<void>
   onEditGif: (asset: Asset, edit: GifEdit) => Promise<void>
-  onSaveCaptions: (settings: CaptionSettings | null) => Promise<void>
+  onSaveCaptions: SaveCaptions
   onProjectChange: (project: Project) => void
   onClose: () => void
 }) {
@@ -45,7 +46,13 @@ export default function StickerDetail({
   const [captionDraft, setCaptionDraft] = useState<CaptionSettings>()
   const [showDownloadOptions, setShowDownloadOptions] = useState(false)
   const [downloading, setDownloading] = useState(false)
-  const [savingCaptions, setSavingCaptions] = useState(false)
+  const [confirming, setSavingCaptions] = useState(false)
+  const editor = useCaptionSave(project, stickerId, onSaveCaptions, (next) => {
+    onProjectChange(next)
+    setCaptionDraft(undefined)
+    setError('')
+  })
+  const savingCaptions = confirming || editor.blocked
   const [expiredRevision, setExpiredRevision] = useState<number>()
   const [refreshing, setRefreshing] = useState(false)
   const outdated = expiredRevision === project.revision
@@ -89,22 +96,6 @@ export default function StickerDetail({
       setError((failure as Error).message)
     } finally {
       setRefreshing(false)
-    }
-  }
-  async function saveCaptions(settings: CaptionSettings | null) {
-    if (!settings && !project.captions?.stickers?.[stickerId]) {
-      setCaptionDraft(undefined)
-      return
-    }
-    setSavingCaptions(true)
-    setError('')
-    try {
-      await onSaveCaptions(settings)
-      setCaptionDraft(undefined)
-    } catch (failure) {
-      setError((failure as Error).message)
-    } finally {
-      setSavingCaptions(false)
     }
   }
   async function confirmNoCaption() {
@@ -233,7 +224,10 @@ export default function StickerDetail({
               <div>
                 <CaptionFields
                   value={captions}
-                  onChange={setCaptionDraft}
+                  onChange={(next) => {
+                    editor.begin()
+                    setCaptionDraft(next)
+                  }}
                   disabled={downloading || savingCaptions}
                 />
                 <div className="button-row">
@@ -247,20 +241,21 @@ export default function StickerDetail({
                       refreshing ||
                       !captionDraft
                     }
-                    onClick={() => void saveCaptions(captions)}
+                    onClick={() => void editor.save(captions)}
                   >
-                    {savingCaptions ? '正在保存…' : '保存为单张设置'}
+                    {editor.saving ? '正在保存…' : '保存为单张设置'}
                   </button>
                   {(captionDraft || project.captions?.stickers?.[stickerId]) && (
                     <button
                       className="text-button"
                       disabled={busy || downloading || savingCaptions || outdated || refreshing}
-                      onClick={() => void saveCaptions(null)}
+                      onClick={() => void editor.save(null)}
                     >
                       使用整套默认
                     </button>
                   )}
                 </div>
+                {editor.feedback}
               </div>
               <StickerDownloadPreview
                 key={project.revision}

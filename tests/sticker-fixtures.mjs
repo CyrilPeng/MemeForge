@@ -9,6 +9,7 @@ import {
   normalizePortrait,
 } from '../server/images.mjs'
 import { materialSignature, rememberMaterial } from '../server/versions.mjs'
+import { wechatPalette } from '../server/wechat-materials.mjs'
 import { saveStaticSticker } from '../server/sticker-assets.mjs'
 
 export function storyboardSheet(frames) {
@@ -35,7 +36,7 @@ export function characterPlan(count = 8) {
   }
 }
 
-export async function seedLegacyProject(store) {
+export async function seedLegacyProject(store, { wechat = false } = {}) {
   const project = await store.createProject()
   project.plan = { ...characterPlan(16), wechatName: '摸鱼小柴' }
   project.isSample = true
@@ -68,14 +69,19 @@ export async function seedLegacyProject(store) {
     project.stickers[id].versions.push({ ...asset, type: 'gif' })
   }
   for (const spec of MATERIAL_SPECS) {
-    const bytes = await composeMaterial(portraitBytes, spec)
+    const bytes = await composeMaterial(
+      portraitBytes,
+      spec,
+      wechat ? { palette: wechatPalette(project.id) } : {},
+    )
     const asset = await store.asset(project.id, spec.filename, bytes, {
       model: '本地排版',
       demo: true,
     })
     asset.inspection = await checkImage(bytes, spec.width, spec.height)
     asset.sourcePortraitId = portrait.id
-    asset.signature = materialSignature(project.plan, spec.id)
+    if (wechat) asset.wechat = true
+    asset.signature = materialSignature(project.plan, spec.id, wechat)
     rememberMaterial(project, spec.id, asset)
   }
   await store.saveProject(project)

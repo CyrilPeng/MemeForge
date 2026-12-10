@@ -38,6 +38,54 @@ async function countingProvider(t) {
   return { baseUrl, calls }
 }
 
+test('仅提供角色参考图时不允许无图定妆；有描述的降级调用须先看到估算', async (t) => {
+  const { request, store, waitJob } = await fixture(t)
+  const { baseUrl, calls } = await countingProvider(t)
+  await request('/settings', 'PUT', { image: { baseUrl, supportsEdits: false } })
+  const project = await store.createProject()
+  const route = '/projects/' + project.id
+  const source = await sharp(Buffer.from(dogSvg())).png().toBuffer()
+  project.plan.character = ''
+  project.references.push(await store.asset(project.id, 'reference.png', source))
+  await store.saveProject(project)
+  const options = { kind: 'portrait' }
+  const estimate = () => request(route + '/estimate', 'POST', options)
+  const blocked = await estimate()
+  assert.equal(blocked.referenceUnavailable, true)
+  assert.match(blocked.referenceNotice, /不能读取上传的角色图/)
+  await request(route + '/jobs', 'POST', { ...options, estimateId: blocked.estimateId }, 400)
+  assert.equal(project.jobs.length, 0)
+  assert.equal(calls.length, 0)
+  await request(route + '/plan', 'PUT', { ...project.plan, character: '围着绿围巾的小狗' })
+  const degraded = await estimate()
+  assert.equal(degraded.referenceUnavailable, false)
+  assert.match(degraded.referenceNotice, /只会发送文字描述/)
+  const drawn = await request(
+    route + '/jobs',
+    'POST',
+    { ...options, estimateId: degraded.estimateId },
+    202,
+  )
+  assert.equal((await waitJob(project.id, drawn.job.id)).job.status, 'completed')
+  await request('/settings', 'PUT', { image: { supportsEdits: true } })
+  const enabled = await estimate()
+  assert.match(enabled.referenceNotice, /作为参考/)
+  const withImage = await request(
+    route + '/jobs',
+    'POST',
+    { ...options, estimateId: enabled.estimateId },
+    202,
+  )
+  assert.equal((await waitJob(project.id, withImage.job.id)).job.status, 'completed')
+  assert.deepEqual(
+    calls.map(({ path, references }) => [path, references]),
+    [
+      ['/images/generations', []],
+      ['/images/edits', [hash(source)]],
+    ],
+  )
+})
+
 for (const resume of [false, true]) {
   const name = resume ? '中断续跑' : '普通生成'
   test(name + '：缺估算、同次数换模型、宫格 1→逐张 8 均零出站；重新确认才发 8 次', async (t) => {

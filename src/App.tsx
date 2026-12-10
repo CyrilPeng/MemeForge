@@ -31,9 +31,10 @@ import {
   X,
 } from 'lucide-react'
 import { api, ApiError, downloadFile, post, put, readImageFile, stickerArtworkUrl } from './api'
+import { materialReady } from '../shared/material-readiness.mjs'
 import { flushPlanDraft } from './plan-draft-queue'
 import { useServiceConnection } from './useServiceConnection'
-import type { CaptionSettings } from '../shared/sticker-download.mjs'
+import type { CaptionEditBase, CaptionSettings } from '../shared/sticker-download.mjs'
 import { jobName, JOB_STATES, retryJobParameters, STEPS, type Step } from './constants'
 import type {
   Asset,
@@ -76,6 +77,15 @@ import {
 
 type View = 'studio' | 'library' | 'activity'
 type Filter = 'all' | 'png' | 'gif'
+
+function startingStep(project: Project): Step {
+  if (project.planDraft) return 'idea'
+  if (Object.keys(project.stickers).length) return 'stickers'
+  if (project.plan.textMode === 'text-only') return 'idea'
+  return project.plan.character || project.portraits.length || project.references.length
+    ? 'portrait'
+    : 'idea'
+}
 
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null)
@@ -169,11 +179,14 @@ export default function App() {
   const activeJob = project?.jobs.find((job) => ['running', 'queued'].includes(job.status))
   const busy = service === 'offline' || Boolean(action || activeJob || project?.chatting)
   const notify = useCallback((message: string, error = false) => setToast({ message, error }), [])
+  const listRequest = useRef(0)
   const refreshList = useCallback(async () => {
+    const attempt = ++listRequest.current
     const [current, removed] = await Promise.all([
       api<ProjectSummary[]>('/projects'),
       api<ProjectSummary[]>('/projects/trash'),
     ])
+    if (attempt !== listRequest.current) return
     setProjects(current)
     setTrash(removed)
   }, [])
@@ -207,6 +220,7 @@ export default function App() {
     const controller = new AbortController()
     const options = { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]) }
     const selected = selectedRef.current
+    const attempt = ++listRequest.current
     const initial = !initialized.current
     let retry: number | undefined
     void Promise.all([
@@ -222,11 +236,14 @@ export default function App() {
         const loaded = id ? await api<Project>(`/projects/${id}`, options) : null
         if (controller.signal.aborted) return
         setSettings(configuration)
-        setProjects(list)
+        const listCurrent = attempt === listRequest.current
+        if (listCurrent) {
+          setProjects(list)
+          setTrash(removed)
+        }
         setUnavailable(broken)
         setSpecs(materialSpecs)
-        setTrash(removed)
-        if (selectedRef.current === selected) {
+        if (listCurrent && selectedRef.current === selected) {
           selectedRef.current = id || ''
           if (!initial && id !== selected) {
             setDetail(null)
@@ -243,16 +260,7 @@ export default function App() {
               ? current
               : loaded,
           )
-          if (loaded && (initial || id !== selected))
-            setStep(
-              loaded.planDraft
-                ? 'idea'
-                : Object.keys(loaded.stickers).length
-                  ? 'stickers'
-                  : loaded.plan.character
-                    ? 'portrait'
-                    : 'idea',
-            )
+          if (loaded && (initial || id !== selected)) setStep(startingStep(loaded))
           else if (!loaded) setView('library')
         }
         initialized.current = true
@@ -371,15 +379,7 @@ export default function App() {
       setShowExport(null)
       setView('studio')
       setFilter('all')
-      setStep(
-        loaded.planDraft
-          ? 'idea'
-          : Object.keys(loaded.stickers).length
-            ? 'stickers'
-            : loaded.plan.character
-              ? 'portrait'
-              : 'idea',
-      )
+      setStep(startingStep(loaded))
       localStorage.setItem('emoji-studio-project', id)
     } catch (failure) {
       if (attempt === navigation.current && selectedRef.current === displayed) {
@@ -482,13 +482,7 @@ export default function App() {
       localStorage.setItem('emoji-studio-project', imported.id)
       setProject(imported)
       setView('studio')
-      setStep(
-        Object.keys(imported.stickers).length
-          ? 'stickers'
-          : imported.portraits.length
-            ? 'portrait'
-            : 'idea',
-      )
+      setStep(startingStep(imported))
       setFilter('all')
       setSelectedIds([])
       setMultiSelect(false)
@@ -687,17 +681,35 @@ export default function App() {
     setStep(parameters.kind === 'portrait' ? 'portrait' : parameters.kind)
   }
 
-  async function saveCaptions(settings: CaptionSettings | null, stickerId?: string) {
-    if (!project) return
-    acceptProject(await put<Project>(`/projects/${project.id}/captions`, { stickerId, settings }))
+  async function saveCaptions(
+    settings: CaptionSettings | null,
+    base: CaptionEditBase,
+    stickerId?: string,
+  ) {
+    if (!project) throw new Error('请重新打开作品。')
+    const saved = await put<Project>(`/projects/${project.id}/captions`, {
+      stickerId,
+      settings,
+      base,
+    })
+    acceptProject(saved)
     notify('已保存字幕设置。')
+    return saved
   }
 
   async function cancelJob() {
     if (!project || !activeJob) return
     try {
-      acceptProject(await post<Project>(`/projects/${project.id}/jobs/${activeJob.id}/cancel`))
-      notify('正在取消任务，已完成的素材会保留。')
+      const latest = await post<Project>(`/projects/${project.id}/jobs/${activeJob.id}/cancel`)
+      acceptProject(latest)
+      const cancelled = latest.jobs.find(({ id }) => id === activeJob.id)
+      notify(
+        cancelled?.cancelling
+          ? '正在取消任务，已完成的素材会保留。'
+          : cancelled?.status === 'cancelled'
+            ? '任务已取消。'
+            : '任务结果已提交，已保留完成的素材。',
+      )
     } catch (failure) {
       notify((failure as Error).message, true)
     }
@@ -716,17 +728,17 @@ export default function App() {
     notify('已选择这个历史版本。')
   }
 
-  async function confirmBanner() {
-    if (!project?.materials.banner || busy) return
-    setAction('confirm-banner')
+  async function confirmMaterial(id: string) {
+    if (!project?.materials[id] || busy) return
+    setAction('confirm-material')
     try {
       acceptProject(
-        await post<Project>(`/projects/${project.id}/materials/banner/confirm`, {
-          assetId: project.materials.banner.id,
+        await post<Project>(`/projects/${project.id}/materials/${id}/confirm`, {
+          assetId: project.materials[id].id,
           revision: project.revision,
         }),
       )
-      notify('已沿用当前横幅，可重新检查微信投稿素材。')
+      notify('已确认当前图片的微信用途，可重新检查投稿素材。')
     } catch (failure) {
       if (failure instanceof ApiError && failure.data.project)
         acceptProject(failure.data.project as Project)
@@ -815,7 +827,7 @@ export default function App() {
     ? specs.filter(
         ({ id, wechat }) =>
           (wechat.required || project.wechatAppreciationIds?.includes(id)) &&
-          (!project.materials[id]?.wechat || project.materials[id].stale),
+          !materialReady(project.materials[id], true),
       )
     : []
   const pendingWechatMaterials = pendingWechat.length
@@ -1284,7 +1296,7 @@ export default function App() {
                       busy={busy}
                       focusMaterial={materialFocus}
                       onMaterialFocused={() => setMaterialFocus(undefined)}
-                      onConfirmBanner={() => void confirmBanner()}
+                      onConfirmMaterial={(id) => void confirmMaterial(id)}
                       onGenerate={requestGeneration}
                       onExport={() => setShowExport('project')}
                       onWechatModeChange={(enabled, ids) => void changeWechatMode(enabled, ids)}
@@ -1862,7 +1874,7 @@ export default function App() {
           onRestore={restoreSticker}
           onRepair={repairSticker}
           onEditGif={editGif}
-          onSaveCaptions={(settings) => saveCaptions(settings, detail)}
+          onSaveCaptions={(settings, base) => saveCaptions(settings, base, detail)}
           onProjectChange={acceptProject}
           onClose={() => setDetail(null)}
         />

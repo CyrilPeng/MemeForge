@@ -7,6 +7,7 @@ import sharp from 'sharp'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createApp } from '../server/index.mjs'
 import { seedLegacyProject } from './sticker-fixtures.mjs'
+import { listenForFetch } from './loopback-server.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
 
 export async function temporaryDirectory(test) {
@@ -28,12 +29,12 @@ export async function temporaryDirectory(test) {
 
 export async function listen(test, app) {
   const server = createServer(app)
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const origin = await listenForFetch(server)
   test.after(async () => {
     server.closeAllConnections()
     await new Promise((resolve) => server.close(resolve))
   })
-  return `http://127.0.0.1:${server.address().port}`
+  return origin
 }
 
 export async function fixture(test, { seed = false } = {}) {
@@ -42,7 +43,7 @@ export async function fixture(test, { seed = false } = {}) {
     dataDirectory: path.join(dataDirectory, '.data'),
     env: {},
   })
-  if (seed) await seedLegacyProject(store)
+  if (seed) await seedLegacyProject(store, { wechat: seed === 'wechat' })
   const base = await listen(test, app)
   const request = async (route, method = 'GET', body, expected = 200, headers = {}) => {
     const response = await fetch(`${base}/api${route}`, {

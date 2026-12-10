@@ -41,6 +41,7 @@ export type Asset = {
   frames?: number
   bakedCaption?: boolean
   fixedCaption?: 'fixed' | 'unknown'
+  materialSource?: 'wechat' | 'general' | 'unknown'
   needsThemeConfirmation?: boolean
   sourcePngId?: string
   repairSource?: RepairSource
@@ -249,6 +250,7 @@ export type Estimate = {
   planningCalls: number
   needsImageConnection: boolean
   referenceUnavailable: boolean
+  referenceNotice?: string | null
   model: string
   planningModel: string | null
   connection: string | null

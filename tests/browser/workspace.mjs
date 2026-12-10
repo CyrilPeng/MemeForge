@@ -4,13 +4,14 @@ import { fixture, isolated, scope } from './fixture.mjs'
 import { workspaceCases } from './workspace-cases.mjs'
 import { interfaceCases } from './interface-cases.mjs'
 
-import { exportRevision, singleDownloadRevision } from './export-case.mjs'
+import { captionMerge, exportRevision, singleDownloadRevision } from './export-case.mjs'
 
 const cases = {
   ...workspaceCases,
   ...interfaceCases,
   'export-revision': exportRevision,
   'single-download-revision': singleDownloadRevision,
+  'caption-merge': captionMerge,
 }
 const names = Object.keys(cases)
 const help = [

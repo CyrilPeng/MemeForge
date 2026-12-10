@@ -18,8 +18,9 @@ function matchesPublicHost(host, publicOrigin) {
 
 export function authenticationAddress(headers, remoteAddress, publicOrigin, trustedProxyIp) {
   const peer = normalizedAddress(remoteAddress)
-  if (!matchesPublicHost(headers.host, publicOrigin)) return peer
-  if (peer && peer === trustedProxyIp) return normalizedAddress(headers['x-real-ip'])
+  if (matchesPublicHost(headers.host, publicOrigin) && peer && peer === trustedProxyIp)
+    return normalizedAddress(headers['x-real-ip']) ?? peer
+  return peer
 }
 
 export function workspaceAuthorization(env) {

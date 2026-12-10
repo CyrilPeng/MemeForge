@@ -1,14 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Download, FileArchive, LoaderCircle } from 'lucide-react'
 import Modal from './Modal'
+import { useCaptionSave, type SaveCaptions } from './useCaptionSave'
 import { CaptionFields, StickerDownloadPreview } from './CaptionFields'
 import { addCaptionQuery, api, ApiError, downloadFile, stickerDownloadUrl } from '../api'
 import { flushPlanDraft } from '../plan-draft-queue'
-import {
-  captionSettings,
-  stickerDownloadName,
-  type CaptionSettings,
-} from '../../shared/sticker-download.mjs'
+import { captionSettings, stickerDownloadName } from '../../shared/sticker-download.mjs'
 import type { ExportCheck, ExportProfile, Project, WechatProfile } from '../types'
 
 const formatSize = (bytes: number) => Math.ceil(bytes / 1024) + ' KB'
@@ -26,7 +23,7 @@ export default function ExportModal({
   project: Project
   ids?: string[]
   initialProfile?: ExportProfile
-  onSaveCaptions: (settings: CaptionSettings) => Promise<void>
+  onSaveCaptions: SaveCaptions
   onProjectChange: (project: Project) => void
   onWechatProfileChange: (profile: WechatProfile) => void
   onClose: () => void
@@ -38,12 +35,20 @@ export default function ExportModal({
   const [partial, setPartial] = useState(false)
   const [check, setCheck] = useState<{ key: string; result: ExportCheck }>()
   const [busy, setBusy] = useState(false)
-  const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [outdated, setOutdated] = useState(false)
   const [downloaded, setDownloaded] = useState(false)
   const [captionMode, setCaptionMode] = useState<'saved' | 'on' | 'off'>('saved')
   const [captionStyle, setCaptionStyle] = useState(() => captionSettings(project))
+  const editor = useCaptionSave(project, undefined, onSaveCaptions, (next) => {
+    onProjectChange(next)
+    setSnapshot(next)
+    setCaptionStyle(captionSettings(next))
+    setCaptionMode('saved')
+    setOutdated(false)
+    setError('')
+  })
+  const saving = editor.saving
   const [previewId, setPreviewId] = useState('')
   const [compareOpen, setCompareOpen] = useState(false)
   const [comparePath, setComparePath] = useState('')
@@ -105,19 +110,6 @@ export default function ExportModal({
     }
   }, [backup, project.id, checkKey, query])
 
-  async function saveCaptions(settings: CaptionSettings) {
-    setSaving(true)
-    setError('')
-    try {
-      await onSaveCaptions(settings)
-      setCaptionMode('saved')
-    } catch (failure) {
-      setError((failure as Error).message)
-    } finally {
-      setSaving(false)
-    }
-  }
-
   async function download() {
     setBusy(true)
     setError('')
@@ -145,6 +137,7 @@ export default function ExportModal({
     try {
       const latest = await api<Project>('/projects/' + project.id)
       setSnapshot(latest)
+      if (!editor.editing()) setCaptionStyle(captionSettings(latest))
       onProjectChange(latest)
       setOutdated(false)
       setError('')
@@ -176,7 +169,7 @@ export default function ExportModal({
       <select
         aria-label="导出类型"
         value={profile}
-        disabled={busy || saving || Boolean(ids)}
+        disabled={busy || editor.blocked || Boolean(ids)}
         onChange={(event) => {
           const next = event.target.value as typeof profile
           setProfile(next)
@@ -216,7 +209,7 @@ export default function ExportModal({
           className="button primary"
           disabled={
             busy ||
-            saving ||
+            editor.blocked ||
             needsRefresh ||
             (!backup &&
               (!currentCheck?.completed || (!currentCheck.ready && !(archive && partial))))
@@ -266,8 +259,11 @@ export default function ExportModal({
               <select
                 aria-label="画面字幕"
                 value={captionMode}
-                disabled={busy || saving}
-                onChange={(event) => setCaptionMode(event.target.value as typeof captionMode)}
+                disabled={busy || editor.blocked}
+                onChange={(event) => {
+                  editor.begin()
+                  setCaptionMode(event.target.value as typeof captionMode)
+                }}
               >
                 <option value="saved">沿用已保存的设置</option>
                 <option value="off">全部无字幕</option>
@@ -278,19 +274,20 @@ export default function ExportModal({
               <CaptionFields
                 value={captions}
                 onChange={setCaptionStyle}
-                disabled={busy || saving}
+                disabled={busy || editor.blocked}
                 showSwitch={false}
               />
             )}
             {captions && !ids && (
               <button
                 className="button small secondary"
-                disabled={busy || saving}
-                onClick={() => void saveCaptions(captions)}
+                disabled={busy || editor.blocked}
+                onClick={() => void editor.save(captions)}
               >
                 {saving ? '正在保存…' : '保存为整套默认'}
               </button>
             )}
+            {editor.feedback}
           </div>
           {previewItem && (
             <div>

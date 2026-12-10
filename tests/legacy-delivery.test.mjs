@@ -8,7 +8,7 @@ import { createExport } from '../server/export.mjs'
 import { fixture } from './helpers.mjs'
 
 async function importDelivery(t) {
-  const fx = await fixture(t, { seed: true })
+  const fx = await fixture(t, { seed: 'wechat' })
   const original = fx.store.listProjects()[0]
   const route = '/projects/' + original.id
   await fx.request(route + '/wechat-mode', 'PUT', { enabled: true, appreciationIds: [] })

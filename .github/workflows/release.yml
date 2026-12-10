@@ -107,6 +107,7 @@ jobs:
         with:
           name: meme-forge-windows-x64
           path: ${{ runner.temp }}/meme-forge-release/MemeForge-${{ needs.version.outputs.version }}-windows-x64-setup.exe
+          overwrite: true
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -155,6 +156,7 @@ jobs:
         with:
           name: meme-forge-linux-amd64
           path: ${{ runner.temp }}/meme-forge-linux-amd64.tar.gz
+          overwrite: true
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -186,4 +188,4 @@ jobs:
           APP_VERSION: ${{ needs.version.outputs.version }}
           TAG: ${{ needs.version.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
-        run: bash deploy/publish-release.sh
+        run: node deploy/publish-release.mjs

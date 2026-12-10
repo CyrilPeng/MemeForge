@@ -259,6 +259,33 @@ export function gridCells({ width, height }, count, columns) {
   })
 }
 
+// Match against representative poses so a gradual, continuous movement is not
+// collapsed into one hold just because each frame is close to its neighbour.
+export function checkMotionPoses(fingerprints) {
+  const count = fingerprints.length
+  const poses = []
+  const sequence = fingerprints.map((fingerprint) => {
+    const index = poses.findIndex((sample) => artworkLooksDuplicated(sample, fingerprint))
+    return index >= 0 ? index : poses.push(fingerprint) - 1
+  })
+  let run = 0,
+    longest = 0,
+    previous = -1
+  // GIFs loop: a hold split between the first and final frames is a single hold.
+  for (const pose of [...sequence, ...sequence]) {
+    run = pose === previous ? Math.min(count, run + 1) : 1
+    longest = Math.max(longest, run)
+    previous = pose
+  }
+  if (
+    poses.length === 1 ||
+    (count >= 8 && (poses.length < Math.ceil(count / 4) + 1 || longest > Math.ceil(count / 2)))
+  )
+    throw new Error(
+      `分镜画面高度重复：${count} 格中约有 ${poses.length} 种姿势，最长连续 ${longest} 格近似相同。请为这张表情补充动作过渡后重绘；有意停顿可调整帧时长。`,
+    )
+}
+
 export async function normalizeStoryboard(
   buffer,
   caption,
@@ -286,9 +313,7 @@ export async function normalizeStoryboard(
       fingerprint: await artworkFingerprint(data),
     })
   }
-  const first = frames[0].fingerprint
-  if (frames.slice(1).every(({ fingerprint }) => artworkLooksDuplicated(first, fingerprint)))
-    throw new Error('分镜画面高度重复，请描述具体的表情、肢体或道具变化后重生成。')
+  checkMotionPoses(frames.map(({ fingerprint }) => fingerprint))
   const margin = Math.round(Math.min(...frames.map(({ canvas }) => canvas.width)) * 0.025)
   const left = Math.max(0, Math.min(...frames.map((frame) => frame.left)) - margin)
   const top = Math.max(0, Math.min(...frames.map((frame) => frame.top)) - margin)

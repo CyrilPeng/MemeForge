@@ -355,7 +355,74 @@ async function draftDuringChat(fx) {
   await activeName(p, fx.b)
 }
 
+async function libraryRefreshOrder(fx) {
+  const p = await fx.tab(fx.a)
+  // Hold the *response* already produced by the real API, not the incoming request.
+  await p.evaluate(() => {
+    const original = window.fetch
+    window.fetch = async (...args) => {
+      if (args[0] !== '/api/projects') return original(...args)
+      window.fetch = original
+      const response = await original(...args)
+      await response.clone().arrayBuffer()
+      await new Promise((resolve) => {
+        window.releaseOldLibrary = resolve
+      })
+      return response
+    }
+  })
+  await p.click('nav[aria-label="主导航"] button', '我的表情包')
+  await p.wait('旧的作品库响应已就绪', () => typeof window.releaseOldLibrary === 'function')
+  await p.click('summary[aria-label="' + fx.b.plan.name + ' 的作品操作"]')
+  await p.click('.project-actions[open] button', '移入回收站')
+  const trashed = (name) =>
+    !Array.from(document.querySelectorAll('.project-card-open h3')).some(
+      (e) => e.textContent === name,
+    ) && document.querySelector('.library-view')?.textContent.includes('回收站 · 1')
+  await p.wait('新列表已应用', trashed, fx.b.plan.name)
+  await p.evaluate(() => window.releaseOldLibrary())
+  await p.frames()
+  assert.ok(await p.evaluate(trashed, fx.b.plan.name), '旧响应让已移除作品重新出现')
+}
+
+async function importedStep(fx) {
+  const { a } = fx
+  await fx.api(route(a, '/plan'), 'PUT', { ...a.plan, character: '刚设定的角色' })
+  const p = await fx.tab(a)
+  await p.click('nav[aria-label="主导航"] button', '我的表情包')
+  await p.click('.library-view button', '导入 ZIP')
+  await p.evaluate(
+    async (url) => {
+      const response = await fetch(url)
+      if (!response.ok) throw Error('备份失败')
+      const data = new DataTransfer()
+      data.items.add(
+        new File([await response.blob()], '测试.memeforge.zip', { type: 'application/zip' }),
+      )
+      const field = document.querySelector('dialog[open] input[type=file]')
+      field.files = data.files
+      field.dispatchEvent(new Event('change', { bubbles: true }))
+    },
+    route(a, '/backup'),
+  )
+  const mark = p.responses.length
+  await p.click('dialog[open] button', '导入为新作品')
+  await received(p, mark, '/api/project-backups', 201)
+  const id = await p.wait(
+    '导入后回到角色定妆',
+    (old) => {
+      const current = localStorage.getItem('emoji-studio-project')
+      return current && current !== old && document.querySelector('.portrait-panel') && current
+    },
+    a.id,
+  )
+  const reopened = await fx.tab(await fx.api('/api/projects/' + id))
+  assert.ok(await reopened.evaluate(() => Boolean(document.querySelector('.portrait-panel'))))
+}
+
 export const workspaceCases = {
+  'library-refresh-order': libraryRefreshOrder,
+  'import-step': importedStep,
   'chat-same-success': chatCase(false, false),
   'chat-same-failure': chatCase(false, true),
   'chat-cross-success': chatCase(true, false),

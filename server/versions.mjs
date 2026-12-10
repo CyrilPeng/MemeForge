@@ -1,3 +1,4 @@
+import { materialSource } from '../shared/material-readiness.mjs'
 import { createHash } from 'node:crypto'
 import { WECHAT_APPRECIATION_IDS, wechatThemeLines } from './specs.mjs'
 
@@ -249,6 +250,26 @@ function applyBanner(project, next) {
     }
   }
   return changed
+}
+
+export function confirmImportedMaterial(project, id) {
+  const asset = project.materials[id]
+  if (!asset) return false
+  if (materialSource(asset) !== 'unknown') return id === 'banner' && confirmImportedBanner(project)
+  const confirmed = {
+    ...asset,
+    wechat: true,
+    materialSource: 'wechat',
+    stale: false,
+    sourcePortraitId: project.selectedPortraitId,
+    signature: materialSignature(project.plan, id, true),
+  }
+  delete confirmed.needsThemeConfirmation
+  delete confirmed.sourcePngId
+  project.materials[id] = confirmed
+  const history = project.materialVersions[id] ?? []
+  project.materialVersions[id] = history.map((v) => (v.id === asset.id ? { ...confirmed } : v))
+  return true
 }
 
 export function confirmImportedBanner(project) {

@@ -86,9 +86,12 @@ test('域名请求只使用明确配置的反代提供的客户端地址', () =>
   )
   assert.equal(
     authenticationAddress(headers, '192.0.2.11', publicOrigin, trustedProxyIp),
-    undefined,
+    authenticationAddress({}, '192.0.2.11'),
   )
-  assert.equal(authenticationAddress(headers, '192.0.2.10', publicOrigin), undefined)
+  assert.equal(
+    authenticationAddress(headers, '192.0.2.10', publicOrigin),
+    authenticationAddress({}, '192.0.2.10'),
+  )
   assert.equal(
     authenticationAddress(
       { ...headers, 'x-real-ip': '203.0.113.20, 203.0.113.21' },
@@ -96,7 +99,7 @@ test('域名请求只使用明确配置的反代提供的客户端地址', () =>
       publicOrigin,
       trustedProxyIp,
     ),
-    undefined,
+    authenticationAddress({}, '192.0.2.10'),
   )
 })
 
@@ -217,7 +220,7 @@ test('反代认证模式只接受可信代理发到指定域名的请求，容�
   assert.equal(proxy.headers['cache-control'], 'private, no-store')
 })
 
-test('反代下错误凭据按客户端限流，登录提示和正确凭据继续可用', async (test) => {
+test('反代下按客户端限制密码校验，冷却不影响其他客户端或登录提示', async (test) => {
   const dataDirectory = await temporaryDirectory(test)
   const { app } = await createApp({
     dataDirectory,
@@ -263,6 +266,6 @@ test('反代下错误凭据按客户端限流，登录提示和正确凭据继�
   assert.ok(Number(blocked.headers['retry-after']) > 0)
   assert.equal((await health(client)).statusCode, 401)
   assert.equal((await health(otherClient, wrong)).statusCode, 401)
-  assert.equal((await health(client, correct)).statusCode, 200)
-  assert.equal((await health(client, wrong)).statusCode, 401)
+  assert.equal((await health(client, correct)).statusCode, 429)
+  assert.equal((await health(otherClient, correct)).statusCode, 200)
 })

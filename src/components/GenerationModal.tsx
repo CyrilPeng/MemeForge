@@ -139,8 +139,9 @@ export default function GenerationModal({
   }
   const input = JSON.stringify(jobParameters)
   const referenceBlocked =
-    (storyboard || (draft.kind === 'gif' && draft.gifMode === 'ai')) &&
-    (estimate?.referenceUnavailable ?? !acceptsReferenceImages(settings.image))
+    estimate?.referenceUnavailable ??
+    ((storyboard || (draft.kind === 'gif' && draft.gifMode === 'ai')) &&
+      !acceptsReferenceImages(settings.image))
   const incomplete = targets.filter(({ id }) => !isCompleteDesign(designs[id]))
   const changes = Object.fromEntries(
     targets.flatMap(({ id, animation }) => {
@@ -506,12 +507,6 @@ export default function GenerationModal({
               )}
             </div>
           </details>
-          {referenceBlocked && (
-            <p className="field-note" role="status">
-              {storyboard ? 'AI 动作分镜' : 'AI 逐帧'}
-              需要参考图编辑。请在模型连接中开启编辑，或选择本地轻动效。
-            </p>
-          )}
           {drawingAction && targets.length > 0 && (
             <details
               className="advanced-settings animation-designs"
@@ -641,7 +636,7 @@ export default function GenerationModal({
             ? '按清单文案在本机排版，每张生成一份静态图和缩略图。'
             : estimate?.mode === '宫格生图'
               ? '每 8 张一批生成宫格。切图后可在单张详情裁切、替换或重绘。'
-              : '每张单独生成，保留角色参考图，便于按项重试。'}
+              : '每张单独生成，失败时可按项重试。'}
         </p>
       )}
       {!drawingAction && (
@@ -678,6 +673,21 @@ export default function GenerationModal({
               : '本次在本机处理素材。'}
         </p>
       </div>
+      {estimate?.referenceNotice && (
+        <p role="status" className="field-note">
+          {estimate.referenceNotice}
+          {estimate.referenceUnavailable && !estimate.needsImageConnection && (
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy || designing}
+              onClick={onConnect}
+            >
+              打开模型连接
+            </button>
+          )}
+        </p>
+      )}
       {previous && estimate && <EstimateChange before={previous} after={estimate} />}
       {error && (
         <p className="error-box" role="alert">

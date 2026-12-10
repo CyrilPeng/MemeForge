@@ -1,3 +1,7 @@
+import {
+  materialReady as isMaterialReady,
+  materialSource,
+} from '../../shared/material-readiness.mjs'
 import { useEffect, useState } from 'react'
 import {
   ArrowRight,
@@ -243,7 +247,7 @@ export function MaterialsPanel({
   busy,
   focusMaterial,
   onMaterialFocused,
-  onConfirmBanner,
+  onConfirmMaterial,
   onGenerate,
   onExport,
   onWechatModeChange,
@@ -253,7 +257,7 @@ export function MaterialsPanel({
   busy: boolean
   focusMaterial?: string
   onMaterialFocused: () => void
-  onConfirmBanner: () => void
+  onConfirmMaterial: (id: string) => void
   onGenerate: (parameters: JobParameters) => void
   onExport: () => void
   onWechatModeChange: (enabled: boolean, appreciationIds?: string[]) => void
@@ -277,11 +281,8 @@ export function MaterialsPanel({
   const primarySpecs = project.wechatMode
     ? specs.filter((spec) => spec.wechat.required || optional.has(spec.id))
     : specs
-  const prepared = primarySpecs.filter(
-    (spec) =>
-      project.materials[spec.id] &&
-      !project.materials[spec.id].stale &&
-      (!project.wechatMode || project.materials[spec.id].wechat),
+  const prepared = primarySpecs.filter((spec) =>
+    isMaterialReady(project.materials[spec.id], project.wechatMode),
   )
   const allReady = prepared.length === primarySpecs.length
   const requiredReady = project.wechatMode
@@ -340,7 +341,12 @@ export function MaterialsPanel({
           const asset = project.materials[spec.id]
           const wechat = project.wechatMode
           const appreciation = wechat && !spec.wechat.required
-          const current = asset && !asset.stale && (!wechat || asset.wechat)
+          const current = isMaterialReady(asset, wechat)
+          const reviewable =
+            wechat &&
+            asset &&
+            (materialSource(asset) === 'unknown' ||
+              (spec.id === 'banner' && asset.needsThemeConfirmation))
           return (
             <article
               key={spec.id}
@@ -373,9 +379,11 @@ export function MaterialsPanel({
                 {asset &&
                   !asset.stale &&
                   wechat &&
-                  !asset.wechat &&
+                  !current &&
                   (!appreciation || optional.has(spec.id)) && (
-                    <span className="stale-tag">可生成微信版</span>
+                    <span className="stale-tag">
+                      {reviewable ? '待核对微信用途' : '可生成微信版'}
+                    </span>
                   )}
               </div>
               <div className="material-card-info">
@@ -401,19 +409,19 @@ export function MaterialsPanel({
                     : spec.wechat.framing}
                 </p>
               )}
-              {spec.id === 'banner' && asset?.needsThemeConfirmation && (
+              {reviewable && (
                 <p className="material-guidance">
-                  旧素材包未记录横幅主题。如果画面与当前专辑相符，可确认沿用原图。
+                  请核对原图的主题、构图和背景；符合本专辑微信投稿要求时可沿用这张图片。
                 </p>
               )}
               <div className="material-actions">
-                {spec.id === 'banner' && asset?.needsThemeConfirmation && (
+                {reviewable && (
                   <button
                     className="button small secondary"
                     disabled={busy}
-                    onClick={onConfirmBanner}
+                    onClick={() => onConfirmMaterial(spec.id)}
                   >
-                    确认沿用这张横幅
+                    {spec.id === 'banner' ? '确认沿用这张横幅' : '确认用作微信' + spec.name}
                   </button>
                 )}
                 {asset && (
