@@ -2,7 +2,7 @@ import type { PlanDraft, Project } from './types'
 
 type DraftState = {
   local: { draft: PlanDraft; basedOn: string | null } | null
-  activity: 'idle' | 'writing' | 'finishing'
+  activity: 'idle' | 'writing' | 'waiting' | 'finishing'
   latest: Project | null
   conflict: boolean
   error: string

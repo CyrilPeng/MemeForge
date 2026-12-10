@@ -5,6 +5,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { defaultPlan, selectedAppreciationIds } from './specs.mjs'
 import { initialSettings, planSchema, settingsSchema } from './schemas.mjs'
 import {
+  migrateImportedCaptions,
   migrateVersions,
   reconcileVersions,
   reconcileWechatBanner,
@@ -98,6 +99,7 @@ export class Store {
         project.planRevision ??= 0
         project.animationDrafts ??= {}
         migrateVersions(project)
+        const captionsChanged = migrateImportedCaptions(project)
         const bannerChanged = reconcileWechatBanner(project)
         refreshAssetUrls(project)
         let interrupted = false
@@ -116,7 +118,8 @@ export class Store {
           }
           if (job.error === interruptedJobMessage) job.interrupted = true
         }
-        if (interrupted || bannerChanged) project.revision = (project.revision || 0) + 1
+        if (interrupted || bannerChanged || captionsChanged)
+          project.revision = (project.revision || 0) + 1
         await this.writeJson(`projects/${id}/project.json`, project)
         this.projects.set(id, project)
       } catch {
@@ -329,6 +332,7 @@ export class Store {
     if (this.unavailable.has(id) || this.projects.has(id))
       throw Object.assign(new Error('作品编号已被占用，请另存为新作品。'), { status: 409 })
     const project = { ...snapshot, id, revision: 0 }
+    migrateImportedCaptions(project)
     reconcileWechatBanner(project)
     const directory = path.join(this.projectDirectory(project.id), 'assets')
     refreshAssetUrls(project)
@@ -365,6 +369,7 @@ export class Store {
         })) ?? [],
       usage: previous?.usage ?? [],
     }
+    migrateImportedCaptions(project)
     reconcileWechatBanner(project)
     refreshAssetUrls(project)
     await forEachConcurrently(files, 3, ([filename, bytes]) =>

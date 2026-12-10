@@ -5,6 +5,7 @@ import JSZip from 'jszip'
 import { defaultPlan } from '../server/specs.mjs'
 import { normalizeSticker, normalizeStoryboard } from '../server/images.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
+import { storyboardSheet } from './sticker-fixtures.mjs'
 import { confirmedJob, connectMockImage, fixture, json, listen, readBody } from './helpers.mjs'
 import { characterPlan } from './sticker-fixtures.mjs'
 
@@ -238,34 +239,8 @@ test('每张动作分镜可单独设计、保存、生成和更新', async (t) =
 
 test('只配生图可从一句动作生成默认 8 帧，16 帧保持同样的循环总时长', async (t) => {
   const { request, waitJob, store } = await fixture(t, { seed: true })
-  const cell = 120
-  async function makeSheet(count) {
-    const pieces = await Promise.all(
-      Array.from({ length: count }, (_, index) =>
-        sharp(
-          Buffer.from(
-            `<svg width="120" height="120"><circle cx="60" cy="69" r="29" fill="#efaf80"/><circle cx="${26 + index * 4}" cy="${35 - index}" r="9" fill="#762912"/></svg>`,
-          ),
-        )
-          .png()
-          .toBuffer(),
-      ),
-    )
-    return sharp({
-      create: { width: cell * 4, height: (cell * count) / 4, channels: 3, background: 'white' },
-    })
-      .composite(
-        pieces.map((input, index) => ({
-          input,
-          left: (index % 4) * cell,
-          top: Math.floor(index / 4) * cell,
-        })),
-      )
-      .png()
-      .toBuffer()
-  }
   const seen = []
-  const sheets = { 8: await makeSheet(8), 16: await makeSheet(16) }
+  const sheets = { 8: await storyboardSheet(8), 16: await storyboardSheet(16) }
   const setupPose = await sharp(Buffer.from(dogSvg(0)))
     .png()
     .toBuffer()

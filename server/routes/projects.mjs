@@ -2,7 +2,7 @@ import express from 'express'
 import { randomUUID } from 'node:crypto'
 import sharp from 'sharp'
 import { z } from 'zod'
-import { reconcileVersions } from '../versions.mjs'
+import { confirmImportedBanner, reconcileVersions } from '../versions.mjs'
 import { readImageUpload } from '../sticker-assets.mjs'
 import {
   animationSchema,
@@ -128,6 +128,24 @@ export function registerProjects(app, context) {
       response.json(project)
     })
   })
+  app.post('/api/projects/:id/materials/banner/confirm', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    const { assetId, revision } = z
+      .object({ assetId: z.uuid(), revision: z.number().int().nonnegative() })
+      .parse(request.body)
+    await editProject(project, async () => {
+      const updated = structuredClone(project)
+      if (
+        revision !== project.revision ||
+        assetId !== project.materials.banner?.id ||
+        !confirmImportedBanner(updated)
+      )
+        return response.status(409).json({ error: '横幅或作品已更新，请核对当前预览。', project })
+      await store.saveProject(updated)
+      Object.assign(project, updated)
+      response.json(project)
+    })
+  })
   app.post('/api/projects/:id/copy', async (request, response) => {
     const project = store.getProject(request.params.id)
     const { name } = z.object({ name: z.string().trim().min(1).max(20) }).parse(request.body)
@@ -224,18 +242,26 @@ export function registerProjects(app, context) {
   })
   app.put('/api/projects/:id/animation-designs', async (request, response) => {
     const project = store.getProject(request.params.id)
-    ensureIdle(project)
-    const designs = z.record(z.string().regex(/^\d{2}$/), animationSchema).parse(request.body)
-    const ids = new Set(project.plan.stickers.map(({ id }) => id))
-    if (Object.keys(designs).some((id) => !ids.has(id)))
-      return response.status(400).json({ error: '找不到要设计的表情。' })
-    const plan = {
-      ...project.plan,
-      stickers: project.plan.stickers.map((item) =>
-        designs[item.id] ? { ...item, animation: designs[item.id] } : item,
-      ),
-    }
-    response.json(await editProject(project, () => store.applyPlan(project, plan)))
+    await editProject(project, async () => {
+      const revision = request.get('if-match')
+      if (revision !== undefined && revision !== `"${project.planRevision}"`)
+        return response.status(409).json({
+          code: 'plan_changed',
+          error: '清单已在其他窗口更新，请核对分镜后重试。',
+          project,
+        })
+      const designs = z.record(z.string().regex(/^\d{2}$/), animationSchema).parse(request.body)
+      const ids = new Set(project.plan.stickers.map(({ id }) => id))
+      if (Object.keys(designs).some((id) => !ids.has(id)))
+        return response.status(400).json({ error: '找不到要设计的表情。' })
+      const plan = {
+        ...project.plan,
+        stickers: project.plan.stickers.map((item) =>
+          designs[item.id] ? { ...item, animation: designs[item.id] } : item,
+        ),
+      }
+      response.json(await store.applyPlan(project, plan))
+    })
   })
   app.post('/api/projects/:id/chat', async (request, response) => {
     const project = store.getProject(request.params.id)

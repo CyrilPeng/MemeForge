@@ -174,6 +174,8 @@ test('导出选集只交付选中的真实字段，导入压平字幕的插画�
   }
   const editable = await postZip(await fetchZip('&captions=off'))
   assert.equal(editable.stickers['03'].png.fixedCaption, undefined)
+  assert.equal(editable.stickers['03'].png.captionEditable, true)
+  assert.equal(editable.stickers['03'].gif.captionEditable, true)
   const download = async (id, format, options) => {
     const response = await fetch(
       base + '/api/projects/' + id + '/stickers/03/download?format=' + format + '&' + options,

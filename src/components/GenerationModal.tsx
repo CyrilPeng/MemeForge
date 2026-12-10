@@ -11,10 +11,11 @@ import {
   Zap,
 } from 'lucide-react'
 import Modal from './Modal'
-import AnimationDesigns, { isCompleteDesign } from './AnimationDesigns'
+import AnimationDesigns, { emptyDesign, isCompleteDesign } from './AnimationDesigns'
 import GifTimingFields from './GifTimingFields'
-import { api, ApiError, put } from '../api'
+import { api, ApiError, post } from '../api'
 import { JOB_NAMES } from '../constants'
+import { readDesign, recordDesign, type StoryboardEdits } from '../storyboard-edits'
 import { acceptsReferenceImages } from '../../shared/image-capabilities.mjs'
 import type { AnimationDesign, Estimate, JobParameters, Project, Settings } from '../types'
 
@@ -64,9 +65,9 @@ export function EstimateChange({ before, after }: { before: Estimate; after: Est
       )}
       {oldTargets === newTargets &&
         before.connection === after.connection &&
-        before.planRevision === after.planRevision &&
+        (before.termsId !== after.termsId || before.planRevision === after.planRevision) &&
         describeEstimate(before) === describeEstimate(after) && (
-          <p>先前的确认已失效，请重新核对当前模型连接和请求参数。</p>
+          <p>目标和调用次数未变，但原确认已失效。请重新核对模型连接、参考图和请求参数。</p>
         )}
     </div>
   )
@@ -111,12 +112,7 @@ export default function GenerationModal({
   const [estimating, setEstimating] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [designs, setDesigns] = useState<Record<string, AnimationDesign>>(() => ({
-    ...project.animationDrafts,
-    ...Object.fromEntries(
-      project.plan.stickers.flatMap((item) => (item.animation ? [[item.id, item.animation]] : [])),
-    ),
-  }))
+  const [edits, setEdits] = useState<StoryboardEdits>({})
   const [designing, setDesigning] = useState(false)
   const designRequest = useRef<AbortController>(null)
   useEffect(() => () => designRequest.current?.abort(), [])
@@ -124,6 +120,16 @@ export default function GenerationModal({
   const drawingAction = draft.kind === 'gif' && draft.gifMode !== 'motion'
   const selected = new Set(estimate?.targets.map(({ id }) => id))
   const targets = project.plan.stickers.filter(({ id }) => selected.has(id))
+  const sources: Record<string, AnimationDesign> = {}
+  const designs: Record<string, AnimationDesign> = {}
+  const conflicts = targets.flatMap(({ id, label, animation }) => {
+    const source = animation ?? project.animationDrafts?.[id] ?? emptyDesign
+    const result = readDesign(source, edits[id])
+    sources[id] = source
+    designs[id] = result.design
+    return result.conflicts.map((beat) => ({ id, sticker: label, ...beat }))
+  })
+  const designConflict = drawingAction && conflicts.length > 0
   const singleStoryboard = storyboard && (draft.ids?.length ?? targets.length) === 1
   const directAction = singleStoryboard && Boolean(draft.action?.trim())
   const jobParameters = {
@@ -191,7 +197,15 @@ export default function GenerationModal({
           signal: controller.signal,
         },
       )
-      setDesigns((existing) => ({ ...existing, ...generated }))
+      setEdits((existing) => ({
+        ...existing,
+        ...Object.fromEntries(
+          Object.entries(generated).map(([id, design]) => [
+            id,
+            recordDesign(existing[id], sources[id] ?? emptyDesign, design),
+          ]),
+        ),
+      }))
       const missing = incomplete.filter(({ id }) => !generated[id])
       if (missing.length)
         setError(
@@ -202,7 +216,6 @@ export default function GenerationModal({
     } finally {
       try {
         const updated = await api<Project>(`/projects/${project.id}`)
-        setDesigns((existing) => ({ ...updated.animationDrafts, ...existing }))
         onProjectChange(updated)
       } catch {
         // Drafts already written on the server are available on the next project load.
@@ -210,35 +223,107 @@ export default function GenerationModal({
       setDesigning(false)
     }
   }
+  function resolveDesigns(keepMine: boolean) {
+    setEdits((existing) => {
+      const next = { ...existing }
+      for (const { id, key, mine, saved } of conflicts) {
+        next[id] = { ...next[id] }
+        if (keepMine) next[id][key] = { base: saved, value: mine }
+        else delete next[id][key]
+      }
+      return next
+    })
+    setError('')
+  }
   async function persist() {
-    if (hasChanges)
-      onProjectChange(await put<Project>(`/projects/${project.id}/animation-designs`, changes))
+    const saved = await api<Project>(`/projects/${project.id}/animation-designs`, {
+      method: 'PUT',
+      headers: { 'If-Match': `"${project.planRevision}"` },
+      body: JSON.stringify(changes),
+    })
+    onProjectChange(saved)
+    setEdits((items) =>
+      Object.fromEntries(Object.entries(items).filter(([id]) => !Object.hasOwn(changes, id))),
+    )
+    return saved
+  }
+  async function refreshQuote() {
+    const next = await post<Estimate>(`/projects/${project.id}/estimate`, jobParameters)
+    setEstimate(next)
+    setQuotedInput(input)
+    return next
+  }
+  async function reviewPlan(current?: Project) {
+    const latest = current ?? (await api<Project>('/projects/' + project.id))
+    onProjectChange(latest)
+  }
+  async function quoteAfterSave() {
+    const saved = await persist()
+    const next = await refreshQuote()
+    if (next.planRevision !== saved.planRevision) await reviewPlan()
+    if (
+      !estimate?.termsId ||
+      next.termsId !== estimate.termsId ||
+      next.planRevision !== saved.planRevision
+    ) {
+      if (estimate) setPrior({ estimate, draft })
+      return
+    }
+    return next
+  }
+  async function showFailure(failure: unknown, before: Estimate | null) {
+    try {
+      const latest = replacementEstimate(failure)
+      if (latest && before) {
+        setPrior({ estimate: before, draft })
+        setEstimate(latest)
+        if (latest.planRevision !== project.planRevision) await reviewPlan()
+        return
+      }
+      if (failure instanceof ApiError && failure.data.code === 'plan_changed') {
+        await reviewPlan(failure.data.project as Project)
+        await refreshQuote()
+        if (before) setPrior({ estimate: before, draft })
+      }
+      setError((failure as Error).message)
+    } catch (error) {
+      setError((error as Error).message)
+    }
   }
   async function saveDesigns() {
     setBusy(true)
     setError('')
     try {
-      await persist()
+      await quoteAfterSave()
     } catch (failure) {
-      setError((failure as Error).message)
+      await showFailure(failure, estimate)
     } finally {
       setBusy(false)
     }
   }
   async function start() {
-    if (!estimate?.estimateId || input !== quotedInput || busy || estimating) return
+    if (!estimate?.estimateId || input !== quotedInput || busy || estimating || designConflict)
+      return
     setBusy(true)
     setError('')
+    let confirmed = estimate
     try {
-      if (drawingAction) await persist()
-      await onStart(jobParameters, estimate.estimateId)
+      if (estimate.planRevision !== project.planRevision) {
+        await reviewPlan()
+        await refreshQuote()
+        setPrior({ estimate, draft })
+        setError('清单已更新。请核对当前方案后再确认。')
+        return
+      }
+      if (drawingAction && hasChanges) {
+        const next = await quoteAfterSave()
+        if (!next) return
+        confirmed = next
+      }
+      await onStart(jobParameters, confirmed.estimateId)
       onClose()
     } catch (failure) {
-      const latest = replacementEstimate(failure)
-      if (latest) {
-        setPrior({ estimate, draft })
-        setEstimate(latest)
-      } else setError((failure as Error).message)
+      await showFailure(failure, confirmed)
     } finally {
       setBusy(false)
     }
@@ -451,7 +536,7 @@ export default function GenerationModal({
                   <button
                     type="button"
                     className="button small secondary"
-                    disabled={busy || designing || !hasChanges}
+                    disabled={busy || designing || estimating || designConflict || !hasChanges}
                     onClick={() => void saveDesigns()}
                   >
                     保存动作设计
@@ -468,11 +553,39 @@ export default function GenerationModal({
                   disabled={busy || designing}
                   onChange={(id, design) => {
                     if (directAction) setDraft({ ...draft, action: '' })
-                    setDesigns((existing) => ({ ...existing, [id]: design }))
+                    setEdits((existing) => ({
+                      ...existing,
+                      [id]: recordDesign(existing[id], sources[id], design),
+                    }))
                   }}
                 />
               </div>
             </details>
+          )}
+          {designConflict && (
+            <div className="error-box" role="alert" aria-label="分镜修改冲突">
+              <strong>其他窗口也改了这些分镜，请选择要使用的内容。</strong>
+              <ul>
+                {conflicts.map(({ id, sticker, key, label, saved, mine }) => (
+                  <li key={id + key}>
+                    <strong>
+                      {id} · {sticker} · {label}
+                    </strong>
+                    <p>当前已保存：{saved || '（空）'}</p>
+                    <p>我的修改：{mine || '（空）'}</p>
+                  </li>
+                ))}
+              </ul>
+              <p>没有冲突的修改会保留。选择后仍可编辑，再确认生成。</p>
+              <div className="button-row">
+                <button className="button secondary" onClick={() => resolveDesigns(false)}>
+                  采用最新值
+                </button>
+                <button className="button secondary" onClick={() => resolveDesigns(true)}>
+                  保留我的修改
+                </button>
+              </div>
+            </div>
           )}
         </>
       )}
@@ -590,6 +703,7 @@ export default function GenerationModal({
               input !== quotedInput ||
               !estimate?.estimateId ||
               !estimate?.outputs ||
+              designConflict ||
               Boolean(choosingTrial && (draft.ids?.length ?? 0) < 2) ||
               (drawingAction && !directAction && incomplete.length > 0) ||
               referenceBlocked

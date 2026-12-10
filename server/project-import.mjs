@@ -99,10 +99,10 @@ export async function importStickerArchive(store, entries, signal) {
   const { plan, profile, demo } = source
   const animated = profile === 'wechat-animated'
   const captionLayers = new Map(source.files.map((file) => [file.path, file.captionLayer]))
-  function fixedCaption(name) {
-    if (plan.textMode === 'text-only') return undefined
+  function captionProvenance(name) {
+    if (plan.textMode === 'text-only') return {}
     const layer = captionLayers.get(name) ?? 'unknown'
-    return layer === 'editable' ? undefined : layer
+    return layer === 'editable' ? { captionEditable: true } : { fixedCaption: layer }
   }
   const declared = new Map(source.files.map(({ path, bytes }) => [path, bytes]))
   const remaining = new Set(entries.keys())
@@ -186,6 +186,7 @@ export async function importStickerArchive(store, entries, signal) {
     let png = !animated && (await media('main/' + stem + '.png', 240, 240))?.asset
     const gif = profile !== 'wechat-static' && (await media('main/' + stem + '.gif', 240, 240))
     if (!png && !gif) continue
+    const stillSource = 'main/' + stem + (png ? '.png' : '.gif')
     if (!png) {
       const still = await sharp(gif.bytes).png().toBuffer()
       png = await addAsset('主图预览 ' + stem, still, 240, 240, 'png')
@@ -193,7 +194,7 @@ export async function importStickerArchive(store, entries, signal) {
     png.sourcePortraitId = null
     png.signature = stickerSignature(plan, item)
     png.bakedCaption = false
-    png.fixedCaption = fixedCaption('main/' + stem + (animated ? '.gif' : '.png'))
+    Object.assign(png, captionProvenance(stillSource))
     const state = { png, versions: [{ ...png, type: 'png' }] }
     if (gif) {
       state.gif = {
@@ -201,7 +202,7 @@ export async function importStickerArchive(store, entries, signal) {
         frames: gif.asset.inspection.frames,
         sourcePngId: png.id,
         bakedCaption: false,
-        fixedCaption: fixedCaption('main/' + stem + '.gif'),
+        ...captionProvenance('main/' + stem + '.gif'),
       }
       state.versions.push({ ...state.gif, type: 'gif' })
     }

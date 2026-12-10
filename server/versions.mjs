@@ -130,12 +130,44 @@ function migrateStickerCaptions(project) {
   }
 }
 
+export function migrateImportedCaptions(project) {
+  if (project.plan.textMode === 'text-only') return false
+  let changed = false
+  for (const state of Object.values(project.stickers)) {
+    const assets = [state.png, state.gif, ...state.versions].filter(Boolean)
+    for (const asset of assets) {
+      if (
+        !asset.captionEditable &&
+        asset.fixedCaption === undefined &&
+        asset.model === '导入素材包' &&
+        [asset.id + '.png', asset.id + '.gif'].includes(asset.filename)
+      ) {
+        asset.fixedCaption = 'unknown'
+        changed = true
+      }
+    }
+    const fixedSources = new Map(
+      assets
+        .filter((a) => a.fixedCaption && a.filename.endsWith('.png'))
+        .map((a) => [a.id, a.fixedCaption]),
+    )
+    for (const asset of assets) {
+      const source = fixedSources.get(asset.sourcePngId)
+      if (source && !asset.captionEditable && asset.fixedCaption === undefined) {
+        asset.fixedCaption = asset.model === '本地轻动效' ? source : 'unknown'
+        changed = true
+      }
+    }
+  }
+  return changed
+}
+
 export function migrateVersions(project) {
   project.candidatePortraitId ??= null
   project.materialVersions ??= {}
   migrateStickerCaptions(project)
   for (const [id, asset] of Object.entries(project.materials)) {
-    if (!asset.stale && project.selectedPortraitId) {
+    if (!asset.stale && project.selectedPortraitId && !importedMaterial(asset)) {
       asset.sourcePortraitId ??= project.selectedPortraitId
       if (!(id === 'banner' && asset.wechat && !asset.sourcePngId))
         asset.signature ??= materialSignature(project.plan, id, asset.wechat)
@@ -180,33 +212,89 @@ export function textMaterialSource(project) {
   return validTextStickers(project)[0]
 }
 
-// Old banner hashes covered only the character and style. A recorded generation prompt
-// is evidence for its original theme; never bless an old banner using today's plan alone.
+function importedMaterial(asset) {
+  return asset?.wechat && asset.model === '导入素材包' && asset.filename === asset.id + '.png'
+}
+
+function legacyBannerHash(plan) {
+  return signature([plan.character, plan.style, plan.textMode])
+}
+
+function reviewableBanner(project, asset) {
+  return (
+    importedMaterial(asset) &&
+    !asset.prompt &&
+    !asset.sourcePngId &&
+    asset.sourcePortraitId === project.selectedPortraitId &&
+    (!asset.signature || asset.signature === legacyBannerHash(project.plan))
+  )
+}
+
+function applyBanner(project, next) {
+  const current = project.materials.banner
+  let changed =
+    next.id !== current.id ||
+    next.signature !== current.signature ||
+    next.needsThemeConfirmation !== current.needsThemeConfirmation ||
+    next.stale !== Boolean(current.stale)
+  if (changed) project.materials.banner = next
+  // Pin the same theme to the historical copy, including projects whose active copy
+  // already has the stronger hash. Reopening or restoring it must not invent a new baseline.
+  if (!next.stale) {
+    for (const version of project.materialVersions.banner ?? []) {
+      if (version.id === next.id && version.signature !== next.signature) {
+        version.signature = next.signature
+        changed = true
+      }
+    }
+  }
+  return changed
+}
+
+export function confirmImportedBanner(project) {
+  const banner = project.materials.banner
+  if (!banner?.stale || !reviewableBanner(project, banner)) return false
+  const confirmed = {
+    ...banner,
+    signature: materialSignature(project.plan, 'banner', true),
+    stale: false,
+  }
+  delete confirmed.needsThemeConfirmation
+  return applyBanner(project, confirmed)
+}
+
+// Old banner hashes covered only the character and style. An archive import shares one
+// timestamp across its assets; its cover/icon hash also binds the original name and actions.
 export function reconcileWechatBanner(project) {
   const current = project.materials.banner
   if (!current?.wechat || current.sourcePngId) return false
   const { plan } = project
   const expected = materialSignature(plan, 'banner', true)
-  const legacy = signature([plan.character, plan.style, plan.textMode])
+  const legacy = legacyBannerHash(plan)
   const theme = wechatThemeLines(plan).join('\n') + '\n'
   const matches = (asset) => {
     if (!asset.wechat || asset.sourcePngId || asset.sourcePortraitId !== project.selectedPortraitId)
       return false
     if (asset.signature === expected) return true
     if (asset.signature && asset.signature !== legacy) return false
+    if (reviewableBanner(project, asset))
+      return ['cover', 'icon'].some((id) =>
+        [project.materials[id], ...(project.materialVersions[id] ?? [])].some(
+          (peer) =>
+            importedMaterial(peer) &&
+            asset.createdAt &&
+            peer.createdAt === asset.createdAt &&
+            peer.signature === materialSignature(plan, id, true),
+        ),
+      )
     const firstLine = asset.prompt?.indexOf('\n') ?? -1
     return firstLine >= 0 && asset.prompt.startsWith(theme, firstLine + 1)
   }
   const best = matches(current) ? current : project.materialVersions.banner?.findLast(matches)
   const next = best ? { ...best, signature: expected, stale: false } : { ...current, stale: true }
-  if (
-    next.id === current.id &&
-    next.signature === current.signature &&
-    next.stale === Boolean(current.stale)
-  )
-    return false
-  project.materials.banner = next
-  return true
+  if (!best && reviewableBanner(project, current)) next.needsThemeConfirmation = true
+  else delete next.needsThemeConfirmation
+  return applyBanner(project, next)
 }
 
 export function reconcileMaterials(project) {

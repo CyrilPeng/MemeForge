@@ -91,7 +91,7 @@ export default function PlanEditor({
   const conflict = working && working.revision !== current.planRevision
   const pendingDraft = state.local?.draft.id === storedId ? null : state.local
   const draftConflict = state.conflict || (pendingDraft && pendingDraft.basedOn !== storedId)
-  const writingDraft = state.activity === 'writing'
+  const writingDraft = state.activity === 'writing' || state.activity === 'waiting'
   const saving = state.activity === 'finishing'
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
@@ -487,9 +487,11 @@ export default function PlanEditor({
           {pendingDraft
             ? draftConflict || state.error
               ? '最新编辑尚未保存到作品。'
-              : writingDraft
-                ? '正在保存草稿…'
-                : '等待保存草稿…'
+              : state.activity === 'waiting'
+                ? '作品暂忙，空闲后会自动保存草稿。'
+                : writingDraft
+                  ? '正在保存草稿…'
+                  : '等待保存草稿…'
             : working
               ? '草稿已保存到作品。'
               : '修改角色或画风后，需要重新锁定角色。'}

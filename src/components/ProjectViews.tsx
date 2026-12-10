@@ -243,6 +243,7 @@ export function MaterialsPanel({
   busy,
   focusMaterial,
   onMaterialFocused,
+  onConfirmBanner,
   onGenerate,
   onExport,
   onWechatModeChange,
@@ -252,6 +253,7 @@ export function MaterialsPanel({
   busy: boolean
   focusMaterial?: string
   onMaterialFocused: () => void
+  onConfirmBanner: () => void
   onGenerate: (parameters: JobParameters) => void
   onExport: () => void
   onWechatModeChange: (enabled: boolean, appreciationIds?: string[]) => void
@@ -363,7 +365,11 @@ export function MaterialsPanel({
                     </span>
                   </div>
                 )}
-                {asset?.stale && <span className="stale-tag">需要更新</span>}
+                {asset?.stale && (
+                  <span className="stale-tag">
+                    {asset.needsThemeConfirmation ? '待核对主题' : '需要更新'}
+                  </span>
+                )}
                 {asset &&
                   !asset.stale &&
                   wechat &&
@@ -395,7 +401,21 @@ export function MaterialsPanel({
                     : spec.wechat.framing}
                 </p>
               )}
+              {spec.id === 'banner' && asset?.needsThemeConfirmation && (
+                <p className="material-guidance">
+                  旧素材包未记录横幅主题。如果画面与当前专辑相符，可确认沿用原图。
+                </p>
+              )}
               <div className="material-actions">
+                {spec.id === 'banner' && asset?.needsThemeConfirmation && (
+                  <button
+                    className="button small secondary"
+                    disabled={busy}
+                    onClick={onConfirmBanner}
+                  >
+                    确认沿用这张横幅
+                  </button>
+                )}
                 {asset && (
                   <a className="button small secondary" href={asset.url} download={spec.filename}>
                     <Download aria-hidden="true" size={14} />

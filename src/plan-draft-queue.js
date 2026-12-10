@@ -30,6 +30,7 @@ async function writeDraft(id, { draft, basedOn }) {
     throw new Error('未收到工作台响应，请检查本地服务后重试。')
   }
   const data = await response.json().catch(() => null)
+  if (response.status === 409 && data?.code === 'project_busy') return null
   if (response.status === 409 && data?.project?.id === id)
     throw Object.assign(new Error(conflictMessage), { project: data.project })
   if (!response.ok) throw new Error(data?.error || `工作台返回 HTTP ${response.status}，请重试。`)
@@ -142,7 +143,15 @@ class DraftQueue {
   async send(sent) {
     let updated
     try {
-      updated = await writeDraft(this.id, sent)
+      let delay = 500
+      while (!(updated = await writeDraft(this.id, sent))) {
+        if (this.state.activity !== 'finishing') this.update({ activity: 'waiting' })
+        await new Promise((resolve) => setTimeout(resolve, delay))
+        delay = Math.min(delay * 2, 5000)
+        // No write was accepted. Keep the original If-Match and send the latest edit.
+        sent = this.state.local
+        if (this.state.activity === 'waiting') this.update({ activity: 'writing' })
+      }
     } catch (failure) {
       if (failure.project) {
         this.update({ latest: failure.project, conflict: true, error: '' })

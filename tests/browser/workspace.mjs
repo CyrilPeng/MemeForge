@@ -4,9 +4,14 @@ import { fixture, isolated, scope } from './fixture.mjs'
 import { workspaceCases } from './workspace-cases.mjs'
 import { interfaceCases } from './interface-cases.mjs'
 
-import { exportRevision } from './export-case.mjs'
+import { exportRevision, singleDownloadRevision } from './export-case.mjs'
 
-const cases = { ...workspaceCases, ...interfaceCases, 'export-revision': exportRevision }
+const cases = {
+  ...workspaceCases,
+  ...interfaceCases,
+  'export-revision': exportRevision,
+  'single-download-revision': singleDownloadRevision,
+}
 const names = Object.keys(cases)
 const help = [
   'node tests/browser/workspace.mjs              运行全部浏览器回归（当前工作区须先完成构建）',

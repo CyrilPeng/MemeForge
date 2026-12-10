@@ -1,3 +1,4 @@
+import sharp from 'sharp'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
 import { defaultPlan, MATERIAL_SPECS } from '../server/specs.mjs'
 import {
@@ -9,6 +10,21 @@ import {
 } from '../server/images.mjs'
 import { materialSignature, rememberMaterial } from '../server/versions.mjs'
 import { saveStaticSticker } from '../server/sticker-assets.mjs'
+
+export function storyboardSheet(frames) {
+  const cells = Array.from(
+    { length: frames },
+    (_, i) =>
+      `<g transform="translate(${(i % 4) * 120} ${Math.floor(i / 4) * 120})"><circle cx="60" cy="69" r="29" fill="#efaf80"/><circle cx="${26 + i * 4}" cy="${35 - i}" r="9" fill="#762912"/></g>`,
+  )
+  return sharp(
+    Buffer.from(
+      `<svg width="480" height="${30 * frames}"><rect width="100%" height="100%" fill="white"/>${cells.join('')}</svg>`,
+    ),
+  )
+    .png()
+    .toBuffer()
+}
 
 export function characterPlan(count = 8) {
   return {

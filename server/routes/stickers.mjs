@@ -120,6 +120,36 @@ export function registerStickers(app, context) {
       editing.delete(project.id)
     }
   })
+  app.post(
+    '/api/projects/:id/stickers/:stickerId/confirm-no-caption',
+    async (request, response) => {
+      const project = store.getProject(request.params.id)
+      const { format, assetId } = z
+        .object({ format: z.enum(['png', 'gif']), assetId: z.uuid() })
+        .parse(request.body)
+      await editProject(project, async () => {
+        const updated = structuredClone(project)
+        const state = updated.stickers[request.params.stickerId]
+        const asset = state?.[format]
+        if (
+          !asset ||
+          asset.id !== assetId ||
+          asset.fixedCaption !== 'unknown' ||
+          updated.plan.textMode === 'text-only'
+        )
+          return response
+            .status(409)
+            .json({ error: '成品或字幕状态已更新，请核对当前预览。', project })
+        for (const version of [asset, ...state.versions.filter((v) => v.id === assetId)]) {
+          delete version.fixedCaption
+          version.captionEditable = true
+        }
+        await store.saveProject(updated)
+        Object.assign(project, updated)
+        response.json(project)
+      })
+    },
+  )
   app.put('/api/projects/:id/stickers/:stickerId/gif-frames', async (request, response) => {
     const project = store.getProject(request.params.id)
     const stickerId = request.params.stickerId
@@ -148,6 +178,7 @@ export function registerStickers(app, context) {
           frames: inspection.frames,
           bakedCaption: false,
           fixedCaption: previous.fixedCaption,
+          captionEditable: previous.captionEditable,
           sourcePngId: previous.sourcePngId,
           animationSignature: previous.animationSignature,
         }

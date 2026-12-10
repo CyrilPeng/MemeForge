@@ -716,6 +716,26 @@ export default function App() {
     notify('已选择这个历史版本。')
   }
 
+  async function confirmBanner() {
+    if (!project?.materials.banner || busy) return
+    setAction('confirm-banner')
+    try {
+      acceptProject(
+        await post<Project>(`/projects/${project.id}/materials/banner/confirm`, {
+          assetId: project.materials.banner.id,
+          revision: project.revision,
+        }),
+      )
+      notify('已沿用当前横幅，可重新检查微信投稿素材。')
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.data.project)
+        acceptProject(failure.data.project as Project)
+      notify((failure as Error).message, true)
+    } finally {
+      setAction('')
+    }
+  }
+
   async function editGif(asset: Asset, edit: GifEdit) {
     if (!project || !detail) return
     acceptProject(
@@ -1264,6 +1284,7 @@ export default function App() {
                       busy={busy}
                       focusMaterial={materialFocus}
                       onMaterialFocused={() => setMaterialFocus(undefined)}
+                      onConfirmBanner={() => void confirmBanner()}
                       onGenerate={requestGeneration}
                       onExport={() => setShowExport('project')}
                       onWechatModeChange={(enabled, ids) => void changeWechatMode(enabled, ids)}
@@ -1842,6 +1863,7 @@ export default function App() {
           onRepair={repairSticker}
           onEditGif={editGif}
           onSaveCaptions={(settings) => saveCaptions(settings, detail)}
+          onProjectChange={acceptProject}
           onClose={() => setDetail(null)}
         />
       )}

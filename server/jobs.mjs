@@ -177,10 +177,11 @@ export function estimateJob(project, parameters, settings, resumeOf) {
           .join(' · ')
       : null,
     mode: executionMode(parameters, settings.image.batchMode, stickerCount, calls),
-    planRevision: project.planRevision,
     outputs: targets.length,
   }
-  const estimateId = createHmac('sha256', quoteKey)
+  // Saving the user's own storyboard advances the plan revision. Compare every other
+  // quoted input (including private provider options) without exposing those values.
+  const termsId = createHmac('sha256', quoteKey)
     .update(
       JSON.stringify([
         project.id,
@@ -197,7 +198,11 @@ export function estimateJob(project, parameters, settings, resumeOf) {
       ]),
     )
     .digest('base64url')
-  return { ...estimate, estimateId }
+  const planRevision = project.planRevision
+  const estimateId = createHmac('sha256', quoteKey)
+    .update(JSON.stringify([termsId, planRevision]))
+    .digest('base64url')
+  return { ...estimate, planRevision, termsId, estimateId }
 }
 
 function requireReady(project, parameters, store) {

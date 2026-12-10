@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { route, received } from './workspace-cases.mjs'
+import { listen, scope } from './fixture.mjs'
+import { until } from './chromium.mjs'
+import { storyboardSheet } from '../sticker-fixtures.mjs'
 
 function drawerFocus() {
   const dialog = document.querySelector('dialog.navigation-dialog[open]')
@@ -315,6 +318,137 @@ async function staleEstimate(fx) {
   assert.equal(queued[0].estimatedCalls, 0, '测试仅运行临时纯文字任务')
 }
 
+async function confirmEditedDesign(fx, scenario) {
+  await scope(async (defer) => {
+    const sheet = (await storyboardSheet(8)).toString('base64')
+    const calls = []
+    const imageService = await listen(defer, async (req, res) => {
+      for await (const _ of req) {
+        /* drain multipart */
+      }
+      calls.push(req.url)
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ data: [{ b64_json: sheet }] }))
+    })
+    await fx.api('/api/settings', 'PUT', { image: { baseUrl: imageService } })
+    const { a } = fx
+    const designs = route(a, '/animation-designs'),
+      estimate = route(a, '/estimate'),
+      jobs = route(a, '/jobs')
+    const beats = ['慢慢低头', '抬起爪子', '挥手示意', '回到原地']
+    const baseline = { start: beats[0], action: '慢慢转身', peak: '竖起耳朵', loop: beats[3] }
+    const other = { ...baseline, action: '跳过水坑', loop: '回到路边' }
+    if (scenario === 'conflict') await fx.api(designs, 'PUT', { '01': baseline })
+    const p = await fx.tab(a)
+    await p.click('.workflow-steps button', '静态表情')
+    await p.click('.sticker-preview[aria-label^="01 "]')
+    await p.click('dialog[open] .modal-footer button', '让它动起来')
+    await p.click('.animation-designs > summary')
+    for (const [i, beat] of beats.entries())
+      await p.type(`.animation-design label:nth-of-type(${i + 1}) textarea`, beat)
+    const confirm = () => p.click('dialog[open] .modal-footer button.primary')
+    await p.wait(
+      '本地分镜完整，估算已就绪',
+      () => document.querySelector('.modal-footer .primary')?.disabled === false,
+    )
+    if (scenario === 'conflict') {
+      await fx.api(designs, 'PUT', { '01': other })
+      let mark = p.responses.length
+      await confirm()
+      await received(p, mark, designs, 409)
+      await received(p, mark, estimate)
+      assert.equal(fx.get(a).plan.stickers[0].animation.action, other.action)
+      const conflictBox = '[aria-label="分镜修改冲突"]'
+      await p.wait(
+        '显示两边冲突的文字，未改的回环使用远端新值',
+        (selector, mine, latest, loop) => {
+          const text = document.querySelector(selector)?.textContent ?? ''
+          return (
+            text.includes(mine) &&
+            text.includes(latest) &&
+            document.querySelector('.animation-design label:nth-of-type(4) textarea')?.value ===
+              loop &&
+            document.querySelector('.modal-footer .primary')?.disabled
+          )
+        },
+        conflictBox,
+        beats[1],
+        other.action,
+        other.loop,
+      )
+      await p.click(conflictBox + ' button', '保留我的修改')
+      await fx.api('/api/settings', 'PUT', { image: { extraBody: '{"seed":42}' } })
+      mark = p.responses.length
+      await confirm()
+      await received(p, mark, designs)
+      await received(p, mark, estimate)
+      await p.wait(
+        '隐藏参数变化后需要重新确认',
+        () =>
+          document
+            .querySelector('dialog[open]')
+            ?.textContent.includes('目标和调用次数未变，但原确认已失效') &&
+          document
+            .querySelector('.modal-footer .primary')
+            ?.textContent.includes('按新估算确认生成') &&
+          !document.querySelector('.modal-footer .primary').disabled,
+      )
+      assert.equal(fx.get(a).jobs.length, 0)
+      assert.equal(calls.length, 0)
+    }
+    if (scenario === 'after-save') {
+      // Change just the plan after our PUT but before the replacement quote. Same cost and targets.
+      const requote = fx.hold('POST', estimate)
+      await confirm()
+      await requote.entered()
+      assert.equal(fx.get(a).plan.stickers[0].animation.action, beats[1])
+      await fx.api(designs, 'PUT', { '01': other })
+      requote.release()
+      await p.wait(
+        '二次确认前展示其他窗口的分镜',
+        (action) =>
+          document.querySelector('.animation-design label:nth-of-type(2) textarea')?.value ===
+            action &&
+          document
+            .querySelector('.modal-footer .primary')
+            ?.textContent.includes('按新估算确认生成') &&
+          !document.querySelector('.modal-footer .primary').disabled,
+        other.action,
+      )
+      assert.equal(fx.get(a).jobs.length, 0)
+      assert.equal(calls.length, 0)
+      // A provider change between re-quote and admission still invalidates that confirmation.
+      const submit = fx.hold('POST', jobs)
+      const stale = p.responses.length
+      await confirm()
+      await submit.entered()
+      await fx.api('/api/settings', 'PUT', { image: { model: 'new-image-fixture' } })
+      submit.release()
+      await received(p, stale, jobs, 409)
+      await p.wait('提交时变更的模型需重新核对', () =>
+        document
+          .querySelector('dialog[open] [role=alert]')
+          ?.textContent.includes('new-image-fixture'),
+      )
+      assert.equal(fx.get(a).jobs.length, 0)
+      assert.equal(calls.length, 0)
+    }
+    const mark = p.responses.length
+    await confirm()
+    await received(p, mark, jobs, 202)
+    await until('已保存修改后的 8 帧成品', () => fx.get(a).jobs[0]?.status === 'completed')
+    const animation = fx.get(a).plan.stickers[0].animation
+    assert.equal(animation.action, scenario === 'after-save' ? other.action : beats[1])
+    if (scenario === 'conflict') {
+      assert.equal(animation.peak, beats[2])
+      assert.equal(animation.loop, other.loop)
+    }
+    assert.equal(fx.get(a).stickers['01'].gif.frames, 8)
+    assert.equal(fx.get(a).jobs.length, 1)
+    assert.deepEqual(calls, ['/images/edits'])
+  })
+}
+
 export const interfaceCases = {
   mobile,
   ime,
@@ -322,4 +456,7 @@ export const interfaceCases = {
   'settings-keep': settingsConflict(true),
   'settings-latest': settingsConflict(false),
   'estimate-stale': staleEstimate,
+  'design-confirm': (fx) => confirmEditedDesign(fx, 'clean'),
+  'design-conflict': (fx) => confirmEditedDesign(fx, 'conflict'),
+  'design-after-save': (fx) => confirmEditedDesign(fx, 'after-save'),
 }

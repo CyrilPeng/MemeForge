@@ -35,7 +35,10 @@ function assertIdle(project, chatting) {
     chatting.has(project.id) ||
     project.jobs.some((job) => ['running', 'queued'].includes(job.status))
   )
-    throw Object.assign(new Error('这份作品正在规划或生成，请等待完成后修改。'), { status: 409 })
+    throw Object.assign(new Error('这份作品正在规划或生成，请等待完成后修改。'), {
+      status: 409,
+      code: 'project_busy',
+    })
 }
 
 function abortOnClose(response) {
@@ -114,7 +117,10 @@ export async function createApp({
   function ensureIdle(project) {
     assertIdle(project, chatting)
     if (editing.has(project.id))
-      throw Object.assign(new Error('正在处理这份作品，请稍后再试。'), { status: 409 })
+      throw Object.assign(new Error('正在处理这份作品，请稍后再试。'), {
+        status: 409,
+        code: 'project_busy',
+      })
   }
 
   async function editProject(project, operation) {
@@ -206,9 +212,10 @@ export async function createApp({
     if (response.headersSent) return
     response.setHeader('Cache-Control', 'no-store')
     const status = error instanceof z.ZodError ? 400 : error.status || 500
-    response
-      .status(status)
-      .json({ error: safeProviderError(new Error(validationMessage(error)), store.settings) })
+    response.status(status).json({
+      error: safeProviderError(new Error(validationMessage(error)), store.settings),
+      ...(error.code === 'project_busy' && { code: 'project_busy' }),
+    })
   })
   return { app, store, runner }
 }

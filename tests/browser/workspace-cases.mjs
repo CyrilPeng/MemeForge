@@ -335,6 +335,26 @@ async function quickDraft(fx, backup) {
   return '编辑到切页 ' + ms.toFixed(1) + ' ms'
 }
 
+async function draftDuringChat(fx) {
+  const { a } = fx,
+    p = await fx.tab(a)
+  const draftRoute = route(a, '/plan-draft')
+  const firstWrite = fx.hold('PUT', draftRoute)
+  await p.click('.workspace-actions button', '需求清单')
+  const mark = p.responses.length
+  await p.type(nameField, '聊天前的最后编辑')
+  await firstWrite.entered()
+  const chat = await sent(p, fx, a, '一起规划动作')
+  firstWrite.release()
+  await received(p, mark, draftRoute, 409)
+  await select(p, fx.b)
+  await chat.finish()
+  await received(p, mark, draftRoute, 200)
+  assert.equal((await fx.api(route(a))).planDraft.plan.name, '聊天前的最后编辑')
+  assert.equal((await fx.api(route(fx.b))).planDraft ?? null, null)
+  await activeName(p, fx.b)
+}
+
 export const workspaceCases = {
   'chat-same-success': chatCase(false, false),
   'chat-same-failure': chatCase(false, true),
@@ -346,4 +366,5 @@ export const workspaceCases = {
   'reconnect-shrink': reconnectShrink,
   'draft-exit': (fx) => quickDraft(fx, false),
   'draft-backup': (fx) => quickDraft(fx, true),
+  'draft-during-chat': draftDuringChat,
 }

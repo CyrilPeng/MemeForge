@@ -41,6 +41,7 @@ export type Asset = {
   frames?: number
   bakedCaption?: boolean
   fixedCaption?: 'fixed' | 'unknown'
+  needsThemeConfirmation?: boolean
   sourcePngId?: string
   repairSource?: RepairSource
   stale?: boolean
@@ -241,6 +242,7 @@ export type MaterialSpec = {
 }
 export type Estimate = {
   estimateId: string
+  termsId: string
   targets: GenerationTarget[]
   calls: number
   materialCalls: number

@@ -146,7 +146,8 @@ export async function fixture({ browser, root }, name, defer) {
   })
   assert.equal(await fs.realpath(store.directory), await fs.realpath(dataDirectory))
   const a =
-    name === 'mobile' || name === 'export-revision'
+    name.startsWith('design-') ||
+    ['mobile', 'export-revision', 'single-download-revision'].includes(name)
       ? await (await import('../sticker-fixtures.mjs')).seedLegacyProject(store)
       : await store.createProject({
           name: '临时甲',

@@ -60,6 +60,7 @@ const asset = assetFile.extend({
   frames: integer.optional(),
   bakedCaption: z.boolean().optional(),
   fixedCaption: z.enum(['fixed', 'unknown']).optional(),
+  captionEditable: z.literal(true).optional(),
   stale: z.boolean().optional(),
   wechat: z.boolean().optional(),
   storyboard: assetFile.optional(),

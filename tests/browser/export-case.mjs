@@ -96,3 +96,54 @@ export async function exportRevision(fx) {
   assert.equal(createHash('sha256').update(image).digest('hex'), newHash)
   return '旧预检无下载；重新预检后的 PNG 与浏览器实显预览 SHA-256 一致'
 }
+
+export async function singleDownloadRevision(fx) {
+  const { a } = fx
+  for (const [format, id] of [
+    ['png', '01'],
+    ['gif', '03'],
+  ]) {
+    const p = await fx.tab(a)
+    await p.click('.workflow-steps button', '静态表情')
+    await p.click('.sticker-preview[aria-label^="' + id + ' "]')
+    if (format === 'gif') await p.click('.detail-meta .segmented button', 'GIF 动图')
+    const filesBefore = await fs.readdir(fx.downloads)
+    await fx.api(route(a, '/captions'), 'PUT', {
+      stickerId: id,
+      settings: { enabled: true, size: 26, font: 'system', position: 'top', outline: 2 },
+    })
+    const download = route(a, '/stickers/' + id + '/download')
+    const mark = p.responses.length
+    if (format === 'png') await p.click('.detail-meta button', '下载 PNG')
+    else await p.click('.download-options summary', '下载字幕设置')
+    await received(p, mark, download, 412)
+    await p.wait(
+      '过期的单张下载已暂停',
+      () => document.querySelector('.detail-meta > button')?.disabled,
+    )
+    await p.click('dialog[open] [role=alert] button', '载入最新版本')
+    await received(p, mark, route(a))
+    if (
+      format === 'gif' &&
+      (await p.evaluate(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches))
+    )
+      await p.click('.sticker-download-preview button', '播放预览')
+    const preview = await previewHash(p)
+    assert.deepEqual(await fs.readdir(fx.downloads), filesBefore, '载入预览不会直接下载')
+    await p.click('.detail-meta button', '下载 ' + format.toUpperCase())
+    const file = await until('单张下载完成', async () =>
+      (await fs.readdir(fx.downloads)).find((name) => name.endsWith('.' + format)),
+    )
+    assert.equal(
+      file,
+      stickerDownloadName(a.plan.stickers.find((item) => item.id === id)) + '.' + format,
+    )
+    assert.equal(
+      createHash('sha256')
+        .update(await fs.readFile(path.join(fx.downloads, file)))
+        .digest('hex'),
+      preview,
+    )
+  }
+  return 'PNG 下载和 GIF 预览过期均可恢复，下载文件与重新载入的预览 SHA-256 一致'
+}

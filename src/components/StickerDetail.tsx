@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Check, Clapperboard, Download, History, ImagePlus, RotateCcw } from 'lucide-react'
 import Modal from './Modal'
 import StickerRepair from './StickerRepair'
 import GifReview from './GifReview'
 import { CaptionFields, StickerDownloadPreview } from './CaptionFields'
-import { downloadFile, stickerArtworkUrl, stickerDownloadUrl } from '../api'
+import { api, ApiError, downloadFile, post, stickerArtworkUrl, stickerDownloadUrl } from '../api'
 import {
   captionSettings,
   stickerDownloadName,
@@ -23,6 +23,7 @@ export default function StickerDetail({
   onRepair,
   onEditGif,
   onSaveCaptions,
+  onProjectChange,
   onClose,
 }: {
   project: Project
@@ -34,6 +35,7 @@ export default function StickerDetail({
   onRepair: (repair: Repair) => Promise<void>
   onEditGif: (asset: Asset, edit: GifEdit) => Promise<void>
   onSaveCaptions: (settings: CaptionSettings | null) => Promise<void>
+  onProjectChange: (project: Project) => void
   onClose: () => void
 }) {
   const [format, setFormat] = useState(initialFormat)
@@ -44,6 +46,10 @@ export default function StickerDetail({
   const [showDownloadOptions, setShowDownloadOptions] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [savingCaptions, setSavingCaptions] = useState(false)
+  const [expiredRevision, setExpiredRevision] = useState<number>()
+  const [refreshing, setRefreshing] = useState(false)
+  const outdated = expiredRevision === project.revision
+  const markOutdated = useCallback(() => setExpiredRevision(project.revision), [project.revision])
   const plan = project.plan.stickers.find((item) => item.id === stickerId)
   if (!plan) return null
   const downloadName = stickerDownloadName(plan)
@@ -65,9 +71,24 @@ export default function StickerDetail({
     try {
       await downloadFile(downloadUrl, `${downloadName}.${visibleFormat}`)
     } catch (failure) {
-      setError((failure as Error).message)
+      if (failure instanceof ApiError && failure.status === 412) markOutdated()
+      else setError((failure as Error).message)
     } finally {
       setDownloading(false)
+    }
+  }
+  async function refreshPreview() {
+    setRefreshing(true)
+    setError('')
+    try {
+      const latest = await api<Project>('/projects/' + project.id)
+      onProjectChange(latest)
+      setExpiredRevision(undefined)
+      setShowDownloadOptions(true)
+    } catch (failure) {
+      setError((failure as Error).message)
+    } finally {
+      setRefreshing(false)
     }
   }
   async function saveCaptions(settings: CaptionSettings | null) {
@@ -81,6 +102,25 @@ export default function StickerDetail({
       await onSaveCaptions(settings)
       setCaptionDraft(undefined)
     } catch (failure) {
+      setError((failure as Error).message)
+    } finally {
+      setSavingCaptions(false)
+    }
+  }
+  async function confirmNoCaption() {
+    if (!asset) return
+    setSavingCaptions(true)
+    setError('')
+    try {
+      onProjectChange(
+        await post<Project>(`/projects/${project.id}/stickers/${stickerId}/confirm-no-caption`, {
+          format: visibleFormat,
+          assetId: asset.id,
+        }),
+      )
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.data.project)
+        onProjectChange(failure.data.project as Project)
       setError((failure as Error).message)
     } finally {
       setSavingCaptions(false)
@@ -136,7 +176,7 @@ export default function StickerDetail({
         {asset && (
           <button
             className="button small secondary"
-            disabled={downloading || savingCaptions}
+            disabled={downloading || savingCaptions || outdated || refreshing}
             onClick={() => void download()}
           >
             <Download aria-hidden="true" size={15} />
@@ -144,6 +184,19 @@ export default function StickerDetail({
           </button>
         )}
       </div>
+      {outdated && (
+        <div className="error-box" role="alert">
+          作品已更新，请核对最新预览后再下载。
+          <button
+            type="button"
+            className="text-button"
+            disabled={refreshing}
+            onClick={() => void refreshPreview()}
+          >
+            {refreshing ? '正在载入…' : '载入最新版本'}
+          </button>
+        </div>
+      )}
       {asset && (
         <p className="field-note center">
           240 × 240 · {Math.round(asset.bytes / 1024)} KB · {asset.model}
@@ -154,12 +207,24 @@ export default function StickerDetail({
       {asset?.fixedCaption && (
         <p className="field-note">
           {asset.fixedCaption === 'fixed' ? '字幕已嵌入导入的成品。' : '这份成品的字幕来源不明。'}
-          下载将保留原图；若要编辑字幕，请换入无字原稿或恢复完整工程。
+          下载将保留原图。
+          {asset.fixedCaption === 'unknown' && project.plan.textMode !== 'text-only' ? (
+            <button
+              className="text-button"
+              disabled={busy || savingCaptions || outdated || refreshing}
+              onClick={() => void confirmNoCaption()}
+            >
+              确认这张{visibleFormat === 'gif' ? '动图' : '图片'}没有字幕，启用字幕编辑
+            </button>
+          ) : (
+            '如需编辑字幕，请换入无字原稿或恢复完整工程。'
+          )}
         </p>
       )}
       {asset && !asset.fixedCaption && project.plan.textMode !== 'text-only' && (
         <details
           className="download-options"
+          open={showDownloadOptions}
           onToggle={(event) => setShowDownloadOptions(event.currentTarget.open)}
         >
           <summary>下载字幕设置</summary>
@@ -174,7 +239,14 @@ export default function StickerDetail({
                 <div className="button-row">
                   <button
                     className="button small secondary"
-                    disabled={busy || downloading || savingCaptions || !captionDraft}
+                    disabled={
+                      busy ||
+                      downloading ||
+                      savingCaptions ||
+                      outdated ||
+                      refreshing ||
+                      !captionDraft
+                    }
                     onClick={() => void saveCaptions(captions)}
                   >
                     {savingCaptions ? '正在保存…' : '保存为单张设置'}
@@ -182,7 +254,7 @@ export default function StickerDetail({
                   {(captionDraft || project.captions?.stickers?.[stickerId]) && (
                     <button
                       className="text-button"
-                      disabled={busy || downloading || savingCaptions}
+                      disabled={busy || downloading || savingCaptions || outdated || refreshing}
                       onClick={() => void saveCaptions(null)}
                     >
                       使用整套默认
@@ -195,6 +267,7 @@ export default function StickerDetail({
                 url={downloadUrl}
                 label={plan.label}
                 animated={visibleFormat === 'gif'}
+                onOutdated={markOutdated}
               />
             </div>
           )}

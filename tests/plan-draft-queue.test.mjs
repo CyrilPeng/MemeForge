@@ -38,7 +38,8 @@ async function client(t, beforeWrite) {
         draft: JSON.parse(init.body).draft,
       }
       writes.push(write)
-      await beforeWrite?.(write)
+      const response = await beforeWrite?.(write)
+      if (response) return response
     }
     if (url.pathname.endsWith('/backup')) downloads++
     return send(url, init)
@@ -161,6 +162,87 @@ test('草稿写入失联时保留输入并阻止备份，重试成功才下载',
   assert.equal(q.getSnapshot().local, null)
   assert.equal(q.getSnapshot().error, '')
 })
+
+test(
+  '暂忙不推进草稿基线：重试合并等待期的编辑，备份等到最后一笔写完',
+  { timeout: 10000 },
+  async (t) => {
+    const waiting = Promise.withResolvers(),
+      retrying = Promise.withResolvers(),
+      resume = Promise.withResolvers()
+    let attempts = 0
+    const api = await client(t, async () => {
+      if (++attempts === 1) return Response.json({ code: 'project_busy' }, { status: 409 })
+      if (attempts === 2) {
+        retrying.resolve()
+        await resume.promise
+      }
+    })
+    const a = await api.create('暂忙中的最新编辑')
+    const q = planDraftQueue(a.id)
+    const stop = q.subscribe(() => {
+      if (q.getSnapshot().activity === 'waiting') waiting.resolve()
+    })
+    t.after(stop)
+    const first = edit(a, '先发出的编辑')
+    q.edit(first, null)
+    const backup = api.backup(a.id)
+    await waiting.promise
+    const during = edit(a, '等待中再次编辑')
+    q.edit(during, null)
+    await retrying.promise
+    const last = edit(a, '在途时的最终编辑')
+    q.edit(last, null)
+    assert.equal(api.downloads(), 0)
+    resume.resolve()
+    assert.deepEqual((await backup).planDraft, last)
+    assert.deepEqual(
+      api.writes.map(({ match, draft }) => [match, draft.id]),
+      [
+        ['"none"', first.id],
+        ['"none"', during.id],
+        [`"${during.id}"`, last.id],
+      ],
+    )
+  },
+)
+
+test(
+  '暂忙后遇到其他页面的真实草稿冲突，停止重试并取消排队的发布',
+  { timeout: 10000 },
+  async (t) => {
+    const waiting = Promise.withResolvers()
+    let attempts = 0
+    const api = await client(t, () => {
+      if (++attempts === 1) return Response.json({ code: 'project_busy' }, { status: 409 })
+    })
+    const a = await api.create('忙后冲突')
+    const q = planDraftQueue(a.id)
+    t.after(
+      q.subscribe(() => {
+        if (q.getSnapshot().activity === 'waiting') waiting.resolve()
+      }),
+    )
+    const mine = edit(a, '我的修改'),
+      other = edit(a, '另一页的修改')
+    q.edit(mine, null)
+    const writing = q.flush()
+    await waiting.promise
+    await api.request('/projects/' + a.id + '/plan-draft', 'PUT', { draft: other }, 200, {
+      'If-Match': '"none"',
+    })
+    let published = false
+    const finish = q.finish(a, () => {
+      published = true
+    })
+    await Promise.all([writing, finish].map((task) => assert.rejects(task, /另一页面更新/)))
+    await assert.rejects(q.flush(), /另一页面更新/)
+    assert.equal(published, false)
+    assert.deepEqual(q.getSnapshot().local.draft, mine)
+    assert.deepEqual(q.getSnapshot().latest.planDraft, other)
+    assert.equal(attempts, 2)
+  },
+)
 
 test('409 保留双方草稿；只有明确选择才放弃或使用新的 If-Match', async (t) => {
   const api = await client(t)

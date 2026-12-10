@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { LoaderCircle } from 'lucide-react'
-import { api, fileBlob } from '../api'
+import { api, ApiError, fileBlob } from '../api'
 import type { CaptionSettings } from '../../shared/sticker-download.mjs'
 
 type LocalFont = { id: string; label: string; family: string }
@@ -160,10 +160,12 @@ export function StickerDownloadPreview({
   url,
   label,
   animated,
+  onOutdated,
 }: {
   url: string
   label: string
   animated: boolean
+  onOutdated?: () => void
 }) {
   const [playing, setPlaying] = useState(
     () => !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
@@ -181,7 +183,9 @@ export function StickerDownloadPreview({
           setResult({ request, image })
         })
         .catch((error: Error) => {
-          if (!controller.signal.aborted) setResult({ request, error: error.message })
+          if (controller.signal.aborted) return
+          setResult({ request, error: error.message })
+          if (error instanceof ApiError && error.status === 412) onOutdated?.()
         })
     }, 240)
     return () => {
@@ -189,7 +193,7 @@ export function StickerDownloadPreview({
       controller.abort()
       if (image) URL.revokeObjectURL(image)
     }
-  }, [request])
+  }, [request, onOutdated])
   const current = result?.request === request ? result : undefined
   return (
     <div className="sticker-download-preview">
