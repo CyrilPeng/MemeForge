@@ -43,7 +43,7 @@
 
 ### Windows x64
 
-1. 下载发行版的安装包和 `SHA256SUMS.txt`。安装包目前未签名，可用 PowerShell 执行 `Get-FileHash .\MemeForge-0.1.0-windows-x64-setup.exe`，将结果与清单核对。
+1. 下载发行版的安装包和 `SHA256SUMS.txt`。安装包目前未签名，可用 PowerShell 执行 `Get-FileHash .\MemeForge-0.1.1-windows-x64-setup.exe`，将结果与清单核对。
 2. 安装完成后从开始菜单打开 **Meme Forge**。内置 Node.js 和图像处理依赖，桌面启动器会在浏览器中打开工作台。
 3. 从系统托盘重新打开工作台、查看日志或退出。下次启动会尝试复用上次的回环端口。端口被占用时，从托盘打开新地址。
 
@@ -239,8 +239,8 @@ npm run test:browser
 GitHub Actions 在提交到 `main` 和 PR 上校验源码。手动运行「Meme Forge 发行版」可构建并下载两个平台的验证产物。正式发版先同步更新 `package.json`、`package-lock.json` 和 [更新日志](CHANGELOG.md)，提交后推送匹配的版本标签。
 
 ```sh
-git tag -a v0.1.0 -m "Meme Forge v0.1.0"
-git push origin v0.1.0
+git tag -a v0.1.1 -m "Meme Forge v0.1.1"
+git push origin v0.1.1
 ```
 
 版本标签触发 GitHub Actions 构建 Windows 安装包、试装与覆盖安装，再验证 Linux 镜像和容器重建。通过后推送 GHCR 镜像，按标签从更新日志读取发版说明，核对附件摘要后发布 GitHub Release。提交使用约定式格式和中文描述，例如 `fix(export): 修正微信缩略图命名`。
