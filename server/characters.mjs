@@ -109,7 +109,13 @@ export function seriesPlan(project, result, draft) {
     ...(draft && { name: project.plan.name }),
     character: project.plan.character,
     style: project.plan.style,
-    textMode: result.plan.textMode === 'text-only' ? 'none' : result.plan.textMode,
+    // A theme-only draft must not switch the work to captioned downloads. Only a conversation
+    // that asks for captions may change the mode.
+    textMode: draft
+      ? project.plan.textMode
+      : result.plan.textMode === 'text-only'
+        ? 'none'
+        : result.plan.textMode,
   }
 }
 

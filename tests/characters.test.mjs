@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import sharp from 'sharp'
 import { createApp } from '../server/index.mjs'
+import { seriesPlan } from '../server/characters.mjs'
 import { fixture, json, listen, readBody } from './helpers.mjs'
 import { characterPlan } from './sticker-fixtures.mjs'
 import { PROJECT_BACKUP_MANIFEST, readProjectArchive } from '../server/project-backup.mjs'
@@ -182,6 +183,7 @@ test('系列起草只发送选定图片及历史摘要，保存清单后保留�
   proposal.character = '被模型改动的外貌'
   proposal.style = '改动后的画风'
   proposal.stickers[0].label = '搭帐篷'
+  proposal.textMode = 'caption'
   const calls = []
   const provider = await listen(t, async (incoming, response) => {
     calls.push(JSON.parse(await readBody(incoming)))
@@ -227,10 +229,25 @@ test('系列起草只发送选定图片及历史摘要，保存清单后保留�
   assert.deepEqual(planned.plan, project.plan)
   assert.equal(planned.planDraft.plan.character, project.plan.character)
   assert.equal(planned.planDraft.plan.style, project.plan.style)
+  assert.equal(project.plan.textMode, 'none')
+  assert.equal(planned.planDraft.plan.textMode, 'none')
   const saved = await request(route + '/plan', 'PUT', planned.planDraft.plan, 200, {
     'x-meme-forge-plan-draft': planned.planDraft.id,
   })
   assert.equal(saved.plan.stickers[0].label, '搭帐篷')
   assert.equal(saved.characterLocked, true)
   assert.equal(saved.planDraft, null)
+})
+
+test('系列对话可以改变文字模式，主题起草则保留作品当前模式', () => {
+  const project = {
+    plan: { name: '旧名', character: '橘猫', style: '扁平', count: 8, textMode: 'none' },
+  }
+  const plan = { name: '新名', character: '别的', style: '别的', count: 8, textMode: 'caption' }
+  assert.equal(seriesPlan(project, { plan }, true).textMode, 'none')
+  assert.equal(seriesPlan(project, { plan }, false).textMode, 'caption')
+  assert.equal(
+    seriesPlan(project, { plan: { ...plan, textMode: 'text-only' } }, false).textMode,
+    'none',
+  )
 })
