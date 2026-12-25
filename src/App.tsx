@@ -91,6 +91,32 @@ function startingStep(project: Project): Step {
     : 'idea'
 }
 
+const stepStorageKey = (projectId: string) => `emoji-studio-step:${projectId}`
+
+// A remembered step is a convenience, never a reason to open a step this work cannot use yet.
+function stepUsable(project: Project, step: Step) {
+  const hasSticker = Object.values(project.stickers).some((state) => state.png)
+  if (step === 'gif') return hasSticker
+  if (step === 'materials')
+    return project.plan.textMode === 'text-only' ? hasSticker : project.characterLocked
+  return true
+}
+
+function resumeStep(project: Project): Step {
+  const derived = startingStep(project)
+  // An unsaved manifest draft still takes precedence, as it always has.
+  if (project.planDraft) return derived
+  let stored: string | null = null
+  try {
+    stored = localStorage.getItem(stepStorageKey(project.id))
+  } catch {
+    return derived
+  }
+  if (!stored || !STEPS.some((item) => item.id === stored)) return derived
+  const step = stored as Step
+  return stepUsable(project, step) ? step : derived
+}
+
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null)
   const [projects, setProjects] = useState<ProjectSummary[]>([])
@@ -269,7 +295,7 @@ export default function App() {
               ? current
               : loaded,
           )
-          if (loaded && (initial || id !== selected)) setStep(startingStep(loaded))
+          if (loaded && (initial || id !== selected)) setStep(resumeStep(loaded))
           else if (!loaded) setView('library')
         }
         initialized.current = true
@@ -291,6 +317,17 @@ export default function App() {
   useEffect(() => {
     revisionRef.current = project?.revision ?? -1
   }, [project?.revision])
+
+  // Every step change is remembered per work, so a reload resumes where the user left off.
+  useEffect(() => {
+    const id = project?.id
+    if (!id) return
+    try {
+      localStorage.setItem(stepStorageKey(id), step)
+    } catch {
+      // Without storage the derived step still opens the work.
+    }
+  }, [project?.id, step])
 
   useEffect(() => {
     if (service !== 'online' || !project || (!activeJob && !project.chatting)) return
@@ -395,7 +432,7 @@ export default function App() {
       setShowExport(null)
       setView('studio')
       setFilter('all')
-      setStep(startingStep(loaded))
+      setStep(resumeStep(loaded))
       localStorage.setItem('emoji-studio-project', id)
     } catch (failure) {
       if (attempt === navigation.current && selectedRef.current === displayed) {
@@ -507,7 +544,7 @@ export default function App() {
       localStorage.setItem('emoji-studio-project', imported.id)
       setProject(imported)
       setView('studio')
-      setStep(startingStep(imported))
+      setStep(resumeStep(imported))
       setFilter('all')
       setSelectedIds([])
       setMultiSelect(false)
@@ -540,6 +577,11 @@ export default function App() {
       } else {
         await api(`/projects/${item.id}`, { method: 'DELETE' })
         sessionStorage.removeItem(`meme-forge-plan-draft:${item.id}`)
+        try {
+          localStorage.removeItem(stepStorageKey(item.id))
+        } catch {
+          // A remembered step of a deleted work is disposable.
+        }
       }
       setProjectDialog(null)
       await refreshList()

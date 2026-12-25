@@ -71,11 +71,15 @@ export default function SettingsModal({
   const [testResults, setTestResults] = useState<Record<string, string>>({})
   const [clearKeys, setClearKeys] = useState<string[]>([])
   const [smokeResults, setSmokeResults] = useState<Partial<Record<ModelKind, SmokeResult>>>({})
+  const [confirmingClose, setConfirmingClose] = useState(false)
   const pending = useRef<AbortController>(null)
+  const closeReturnFocus = useRef<HTMLElement | null>(null)
+  const keepEditingButton = useRef<HTMLButtonElement>(null)
   const changes = settingsUpdate(baseline, draft, clearKeys)
   const dirty = Boolean(
     Object.keys(changes.changes).length || Object.keys(changes.keyActions).length,
   )
+  const unsaved = dirty || Boolean(profileEdit)
   const errorBox = useRef<HTMLParagraphElement>(null)
   const priceBox = useRef<HTMLDetailsElement>(null)
   useEffect(() => {
@@ -85,6 +89,23 @@ export default function SettingsModal({
   useEffect(() => {
     if (conflict) conflictBox.current?.focus()
   }, [conflict])
+  useEffect(() => {
+    if (confirmingClose) keepEditingButton.current?.focus()
+  }, [confirmingClose])
+  // Esc, the backdrop and the close button share one guarded entry point.
+  function guardClose() {
+    if (busy === 'save' || busy === 'profile') return false
+    if (!unsaved) return true
+    closeReturnFocus.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setConfirmingClose(true)
+    return false
+  }
+  function keepEditing() {
+    const target = closeReturnFocus.current
+    setConfirmingClose(false)
+    requestAnimationFrame(() => target?.focus())
+  }
   function fieldProps(path: string) {
     const conflicted = conflict?.fields.includes(path)
     return {
@@ -167,6 +188,26 @@ export default function SettingsModal({
     if (protocol !== 'anthropic' && draft[kind].baseUrl === anthropic)
       change(kind, 'baseUrl', openai)
   }
+  // A trial previews exactly one provider: the server rejects another provider's fields or key
+  // actions and any profile action. A checked "clear the saved key" must always win over the
+  // saved one, so the trial runs without a key instead of reusing what is stored.
+  function trialBody(kind: ModelKind, withReference: boolean) {
+    const update = settingsUpdate(baseline, draft, clearKeys, kind)
+    const keyActions = clearKeys.includes(kind)
+      ? { [kind]: { action: 'clear' as const, origin: serviceOrigin(draft[kind].baseUrl) } }
+      : update.keyActions[kind]
+        ? { [kind]: update.keyActions[kind] }
+        : {}
+    const allowed = Object.entries(update.changes).filter(
+      ([path]) => path.startsWith(kind + '.') || path === 'proxyUrl' || path === 'timeoutSeconds',
+    )
+    return {
+      baseVersion: update.baseVersion,
+      changes: Object.fromEntries(allowed),
+      keyActions,
+      withReference,
+    }
+  }
   async function test(kind: ModelKind, mode: 'test' | 'smoke', withReference = false) {
     const controller = new AbortController()
     pending.current = controller
@@ -180,7 +221,7 @@ export default function SettingsModal({
     setTestResults((current) => ({ ...current, [kind]: '' }))
     if (mode === 'smoke') setSmokeResults((current) => ({ ...current, [kind]: undefined }))
     try {
-      const body = { ...settingsUpdate(baseline, draft, clearKeys, kind), withReference }
+      const body = trialBody(kind, withReference)
       const result = await api<SmokeResult | { message: string }>(
         `/settings/${mode}/${kind}`,
         settingsRequest('POST', body, controller.signal),
@@ -464,9 +505,8 @@ export default function SettingsModal({
     <Modal
       title="连接你的 AI"
       eyebrow="MODEL CONNECTIONS"
-      onClose={() => {
-        if (busy !== 'save' && busy !== 'profile') onClose()
-      }}
+      onClose={onClose}
+      guardClose={guardClose}
       wide
     >
       <p className="modal-description">
@@ -786,6 +826,25 @@ export default function SettingsModal({
         <p className="error-box" role="alert" tabIndex={-1} ref={errorBox}>
           {error}
         </p>
+      )}
+      {confirmingClose && unsaved && (
+        <div
+          className="error-box"
+          role="alertdialog"
+          aria-labelledby="close-confirm-title"
+          aria-describedby="close-confirm-detail"
+        >
+          <strong id="close-confirm-title">关闭后，这些修改不会保存。</strong>
+          <p id="close-confirm-detail">模型连接还有未保存的修改，请选择如何处理。</p>
+          <div className="button-row">
+            <button className="button danger" onClick={onClose}>
+              放弃修改并关闭
+            </button>
+            <button className="button secondary" ref={keepEditingButton} onClick={keepEditing}>
+              继续编辑
+            </button>
+          </div>
+        </div>
       )}
       <footer className="modal-footer">
         <span>

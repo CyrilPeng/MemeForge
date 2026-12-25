@@ -35,17 +35,68 @@ function networkOptions(url, settings, signal) {
   return options
 }
 
+const networkHints = [
+  [['ECONNREFUSED'], '无法连接到模型服务（连接被拒绝），请检查基础地址、端口以及服务是否已启动。'],
+  [['ENOTFOUND', 'EAI_AGAIN'], '无法解析模型服务地址，请检查基础地址是否正确。'],
+  [['ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET'], '与模型服务的连接中断，请重试。'],
+  [['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT'], '连接模型服务超时，请检查网络或代理设置。'],
+]
+const certificateHint = '模型服务的证书校验失败，请确认地址应使用 http，或为该服务配置受信任证书。'
+const unreachableHint = '无法连接到模型服务，请检查基础地址、网络或代理设置。'
+const certificateCodes = new Set([
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+])
+
+function isCertificateCode(code) {
+  return certificateCodes.has(code) || /^CERT_/.test(code) || /^ERR_TLS_CERT/.test(code)
+}
+
+// undici 把连接失败包成 TypeError: fetch failed，真实原因藏在 cause、嵌套 cause 或其 errors 中。
+function errorCodes(error) {
+  const codes = []
+  const visit = (candidate, depth) => {
+    if (!candidate || typeof candidate !== 'object' || depth > 3) return
+    if (typeof candidate.code === 'string') codes.push(candidate.code)
+    if (Array.isArray(candidate.errors))
+      for (const item of candidate.errors) if (typeof item?.code === 'string') codes.push(item.code)
+    visit(candidate.cause, depth + 1)
+  }
+  visit(error, 0)
+  return codes
+}
+
+function networkHint(error) {
+  const codes = errorCodes(error)
+  for (const [group, hint] of networkHints)
+    if (codes.some((code) => group.includes(code))) return hint
+  if (codes.some(isCertificateCode)) return certificateHint
+  if (error?.name === 'TypeError' && /fetch failed/i.test(error?.message || ''))
+    return unreachableHint
+  return ''
+}
+
 export function safeProviderError(error, settings) {
   let message =
     error?.name === 'TimeoutError'
       ? '模型响应超时，可在模型连接中增加超时时间。'
-      : error?.message || '模型调用失败'
+      : networkHint(error) || error?.message || '模型调用失败'
   if (error?.name === 'AbortError') message = '任务已取消'
   for (const kind of ['chat', 'image', 'vision']) {
     const key = settings?.[kind]?.apiKey
     if (key) message = message.split(key).join('[已隐藏密钥]')
   }
-  return message.replace(/Bearer\s+[^\s"',}]+/gi, 'Bearer [已隐藏密钥]').slice(0, 600)
+  return (
+    message
+      .replace(/Bearer\s+[^\s"',}]+/gi, 'Bearer [已隐藏密钥]')
+      // 任何残留地址都不能把用户名和密码带进用户可见的文案。
+      .replace(/([a-z][a-z\d+.-]*:\/\/)[^\s/@]*@/gi, '$1[已隐藏凭据]@')
+      .slice(0, 600)
+  )
 }
 
 function usageRecord(body, kind, model, label, status) {

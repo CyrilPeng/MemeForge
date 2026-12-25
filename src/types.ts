@@ -50,6 +50,7 @@ export type Asset = {
   materialSource?: 'wechat' | 'general' | 'unknown'
   needsThemeConfirmation?: boolean
   sourcePngId?: string
+  sourcePortraitId?: string | null
   repairSource?: RepairSource
   stale?: boolean
   wechat?: boolean

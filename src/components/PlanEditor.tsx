@@ -494,7 +494,9 @@ export default function PlanEditor({
                   : '等待保存草稿…'
             : working
               ? '草稿已保存到作品。'
-              : '修改角色或画风后，需要重新锁定角色。'}
+              : current.characterLocked
+                ? '清单已保存到作品。'
+                : '保存清单后，请到角色定妆页锁定角色。'}
         </small>
         <div className="button-row">
           <button

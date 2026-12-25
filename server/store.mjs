@@ -7,6 +7,7 @@ import { defaultPlan, selectedAppreciationIds } from './specs.mjs'
 import { initialSettings, planSchema, settingsSchema } from './schemas.mjs'
 import { inheritIgnores } from './review-decisions.mjs'
 import {
+  materialSignature,
   migrateImportedCaptions,
   migrateVersions,
   reconcileVersions,
@@ -15,6 +16,29 @@ import {
 } from './versions.mjs'
 
 const interruptedJobMessage = '服务已重启。已完成的图片已保存，可重新生成剩余项目。'
+const importSuffix = '（导入）'
+const nameLimit = 20
+
+// 名称上限按 planSchema 的 20 个 UTF-16 码元计，超长时截断原名再接后缀。
+function importedProjectName(name) {
+  const head = name.slice(0, nameLimit - importSuffix.length)
+  // 截断不能拆开代理对，否则名称里会留下半个字符。
+  const safe = /[\uD800-\uDBFF]$/.test(head) ? head.slice(0, -1) : head
+  const trimmed = safe.trim()
+  return trimmed ? trimmed + importSuffix : importSuffix
+}
+
+// 名称参与横幅、封面等物料签名，改名后只同步原本与旧方案一致的签名，避免素材被误判为过期。
+function rebindMaterialSignatures(project, previousPlan) {
+  const rebind = (id, asset) => {
+    if (!asset?.signature) return
+    if (asset.signature !== materialSignature(previousPlan, id, asset.wechat)) return
+    asset.signature = materialSignature(project.plan, id, asset.wechat)
+  }
+  for (const [id, asset] of Object.entries(project.materials ?? {})) rebind(id, asset)
+  for (const [id, versions] of Object.entries(project.materialVersions ?? {}))
+    for (const version of versions ?? []) rebind(id, version)
+}
 
 export async function forEachConcurrently(items, limit, handle) {
   const iterator = items[Symbol.asyncIterator]
@@ -297,6 +321,8 @@ export class Store {
       usage: [],
       animationDrafts: {},
       ...(copyFrom?.captions && { captions: structuredClone(copyFrom.captions) }),
+      // 副本仍属于同一角色的系列，否则角色库的「近期专辑」历史会漏掉它。
+      ...(copyFrom?.series && { series: structuredClone(copyFrom.series) }),
     }
     try {
       if (copyFrom) {
@@ -341,8 +367,19 @@ export class Store {
     if (this.unavailable.has(id) || this.projects.has(id))
       throw Object.assign(new Error('作品编号已被占用，请另存为新作品。'), { status: 409 })
     const project = { ...snapshot, id, revision: 0 }
+    // 与启动加载相同的迁移顺序：先让旧公式签名的素材按当前清单重签，再核对横幅与字幕。
+    migrateVersions(project)
     migrateImportedCaptions(project)
     reconcileWechatBanner(project)
+    // 同名作品并存时无法分辨，导入件追加后缀；改名必须晚于上面的物料核对。
+    if (
+      typeof project.plan?.name === 'string' &&
+      [...this.projects.values()].some((item) => item?.plan?.name === project.plan.name)
+    ) {
+      const previousPlan = project.plan
+      project.plan = { ...previousPlan, name: importedProjectName(previousPlan.name) }
+      rebindMaterialSignatures(project, previousPlan)
+    }
     const directory = path.join(this.projectDirectory(project.id), 'assets')
     refreshAssetUrls(project)
     for (const job of project.jobs) job.projectId = project.id
@@ -384,6 +421,7 @@ export class Store {
         project,
         project.jobs.flatMap((job) => job.findings ?? []),
       )
+    migrateVersions(project)
     migrateImportedCaptions(project)
     reconcileWechatBanner(project)
     refreshAssetUrls(project)

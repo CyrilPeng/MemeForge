@@ -1,9 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { promises as fs } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import sharp from 'sharp'
 import { createApp } from '../server/index.mjs'
+import { planSchema } from '../server/schemas.mjs'
+import { defaultPlan } from '../server/specs.mjs'
+import { materialSignature } from '../server/versions.mjs'
 import { fixture } from './helpers.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
 
@@ -95,4 +99,77 @@ test('参考图上传不改变清单版本，过期的清单保存会保留另�
   })
   assert.equal(overwritten.plan.character, outdated.character)
   assert.equal(overwritten.references.length, 1)
+})
+
+test('导入与现有作品同名时追加后缀，名称仍满足清单上限且保留微信名', async (t) => {
+  const { store } = await fixture(t)
+  const snapshot = (name) => ({
+    plan: { ...defaultPlan(8), name, wechatName: '微信表情名' },
+    createdAt: new Date().toISOString(),
+    portraits: [],
+    references: [],
+    selectedPortraitId: null,
+    characterLocked: false,
+    stickers: {},
+    materials: {},
+    materialVersions: {},
+    messages: [],
+    jobs: [],
+    usage: [],
+  })
+  const importPlan = async (name) => (await store.importProject(snapshot(name), [])).plan
+  await store.createProject({ name: '同名作品', count: 8 })
+  assert.equal((await importPlan('没有重名')).name, '没有重名')
+  const suffixed = await importPlan('同名作品')
+  assert.equal(suffixed.name, '同名作品（导入）')
+  assert.equal(suffixed.wechatName, '微信表情名')
+  assert.equal(planSchema.parse(suffixed).name, '同名作品（导入）')
+
+  const longest = '一二三四五六七八九十一二三四五六七八九十'
+  await store.createProject({ name: longest, count: 8 })
+  const truncated = await importPlan(longest)
+  assert.equal(truncated.name, '一二三四五六七八九十一二三四五六（导入）')
+  assert.equal(truncated.name.length, 20)
+  assert.equal(planSchema.parse(truncated).name, truncated.name)
+
+  // 截断位置落在代理对中间时不能留下半个字符。
+  const emoji = '一二三四五六七八九十一二三四五😀六'
+  await store.createProject({ name: emoji, count: 8 })
+  const safe = await importPlan(emoji)
+  assert.equal(safe.name, '一二三四五六七八九十一二三四五（导入）')
+  assert.equal(planSchema.parse(safe).name, safe.name)
+
+  // 回收站里的同名作品同样会让导入件改名。
+  const trashed = await store.createProject({ name: '回收站同名', count: 8 })
+  await store.setTrashed(trashed, true)
+  assert.equal((await importPlan('回收站同名')).name, '回收站同名（导入）')
+
+  // 名称参与物料签名，改名后原本有效的横幅仍然有效。
+  const bannerPlan = { ...defaultPlan(8), name: '横幅作品' }
+  const banner = {
+    id: randomUUID(),
+    filename: 'banner.png',
+    bytes: 1,
+    model: '本地排版',
+    demo: false,
+    createdAt: new Date().toISOString(),
+    wechat: false,
+    signature: materialSignature(bannerPlan, 'banner', false),
+  }
+  await store.createProject({ name: '横幅作品', count: 8 })
+  const imported = await store.importProject(
+    {
+      ...snapshot('横幅作品'),
+      plan: bannerPlan,
+      materials: { banner },
+      materialVersions: { banner: [{ ...banner }] },
+    },
+    [],
+  )
+  assert.equal(imported.plan.name, '横幅作品（导入）')
+  assert.equal(
+    imported.materials.banner.signature,
+    materialSignature(imported.plan, 'banner', false),
+  )
+  assert.equal(imported.materialVersions.banner[0].signature, imported.materials.banner.signature)
 })

@@ -10,6 +10,7 @@ import {
   generateNativeGif,
   endpoint,
   extractImageSource,
+  safeProviderError,
 } from '../server/providers.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
 import { listen, json, readBody } from './helpers.mjs'
@@ -255,4 +256,93 @@ test('自定义 GIF 只向生图服务同源地址发送生图密钥', async (t)
   await run(other + '/gif')
   await assert.rejects(run('https://different.invalid/gif'), { status: 400 })
   assert.deepEqual(received, ['Bearer test-gif-origin', undefined])
+})
+
+test('网络错误码映射为中文提示，密钥与地址凭据保持脱敏', () => {
+  const settings = initialSettings({})
+  settings.chat.apiKey = 'chat-secret'
+  settings.image.apiKey = 'image-secret'
+  settings.vision.apiKey = 'vision-secret'
+  const withCode = (code) => Object.assign(new Error(`connect ${code}`), { code })
+  const fetchFailed = (cause) => Object.assign(new TypeError('fetch failed'), { cause })
+  const certificate = '模型服务的证书校验失败，请确认地址应使用 http，或为该服务配置受信任证书。'
+  const hints = {
+    ECONNREFUSED: '无法连接到模型服务（连接被拒绝），请检查基础地址、端口以及服务是否已启动。',
+    ENOTFOUND: '无法解析模型服务地址，请检查基础地址是否正确。',
+    EAI_AGAIN: '无法解析模型服务地址，请检查基础地址是否正确。',
+    ECONNRESET: '与模型服务的连接中断，请重试。',
+    EPIPE: '与模型服务的连接中断，请重试。',
+    UND_ERR_SOCKET: '与模型服务的连接中断，请重试。',
+    ETIMEDOUT: '连接模型服务超时，请检查网络或代理设置。',
+    UND_ERR_CONNECT_TIMEOUT: '连接模型服务超时，请检查网络或代理设置。',
+    CERT_HAS_EXPIRED: certificate,
+    DEPTH_ZERO_SELF_SIGNED_CERT: certificate,
+    UNABLE_TO_VERIFY_LEAF_SIGNATURE: certificate,
+    ERR_TLS_CERT_ALTNAME_INVALID: certificate,
+  }
+  for (const [code, hint] of Object.entries(hints)) {
+    // undici 把真实原因放在 cause、嵌套 cause 或聚合错误的 errors 里。
+    assert.equal(safeProviderError(fetchFailed(withCode(code)), settings), hint, code)
+    assert.equal(safeProviderError(fetchFailed({ cause: withCode(code) }), settings), hint, code)
+    assert.equal(
+      safeProviderError(
+        fetchFailed(Object.assign(new AggregateError([withCode(code)], ''), { code: 'AGGREGATE' })),
+        settings,
+      ),
+      hint,
+      code,
+    )
+    assert.equal(safeProviderError(withCode(code), settings), hint, code)
+  }
+  const unreachable = '无法连接到模型服务，请检查基础地址、网络或代理设置。'
+  assert.equal(safeProviderError(new TypeError('fetch failed'), settings), unreachable)
+  assert.equal(safeProviderError(new TypeError('Fetch Failed'), settings), unreachable)
+  assert.equal(
+    safeProviderError(fetchFailed(withCode('ERR_SSL_WRONG_VERSION_NUMBER')), settings),
+    unreachable,
+  )
+  // 未识别的错误、超时与取消保持原有文案。
+  assert.equal(
+    safeProviderError(new Error('接口返回 500：上游错误'), settings),
+    '接口返回 500：上游错误',
+  )
+  assert.equal(safeProviderError(new Error(), settings), '模型调用失败')
+  assert.equal(
+    safeProviderError(Object.assign(new Error('已超时'), { name: 'TimeoutError' }), settings),
+    '模型响应超时，可在模型连接中增加超时时间。',
+  )
+  assert.equal(
+    safeProviderError(
+      Object.assign(new Error('已取消'), { name: 'AbortError', cause: withCode('ECONNREFUSED') }),
+      settings,
+    ),
+    '任务已取消',
+  )
+  const leaked = safeProviderError(
+    new Error(
+      'chat-secret image-secret vision-secret Bearer abc.def 请求 https://user:pw@host/v1 失败',
+    ),
+    settings,
+  )
+  for (const secret of ['chat-secret', 'image-secret', 'vision-secret', 'abc.def', 'user:pw'])
+    assert.ok(!leaked.includes(secret), secret)
+  assert.match(leaked, /Bearer \[已隐藏密钥\]/)
+  assert.match(leaked, /https:\/\/\[已隐藏凭据\]@host\/v1/)
+  assert.equal(safeProviderError(new Error('x'.repeat(900)), settings).length, 600)
+})
+
+test('连接被重置时给出中文原因，并保留队列判断限流与重试的传输元数据', async (t) => {
+  const base = await listen(t, (request) => request.socket.destroy())
+  const settings = initialSettings({})
+  settings.chat = { ...settings.chat, baseUrl: `${base}/v1`, apiKey: 'test-chat-key' }
+  await assert.rejects(probeProvider(settings, 'chat'), (error) => {
+    assert.equal(error.message, '与模型服务的连接中断，请重试。')
+    const code = error.cause?.cause?.code ?? error.cause?.code
+    assert.ok(['UND_ERR_SOCKET', 'ECONNRESET'].includes(code), code)
+    assert.equal(error.providerStatus, 0)
+    assert.equal(error.providerCode, undefined)
+    assert.equal(error.providerType, undefined)
+    assert.equal(error.retryAfterMs, 0)
+    return true
+  })
 })

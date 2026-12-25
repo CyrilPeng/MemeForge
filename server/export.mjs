@@ -189,15 +189,16 @@ async function prepareExport(
     const required = Boolean(rule?.required)
     if (wechat && !required && !optional.has(spec.id)) continue
     if (!materialReady(asset, wechat)) {
-      issue(
-        spec.filename,
-        wechat && asset && !asset.stale
-          ? materialSource(asset) === 'unknown'
+      const missingMessage = '请准备' + spec.name + '（' + spec.width + '×' + spec.height + '）。'
+      // An asset that is neither missing nor stale can only be unready in a WeChat profile.
+      const message = !asset
+        ? missingMessage
+        : asset.stale
+          ? spec.name + '已过期，需要重新生成或在上架物料中确认沿用。'
+          : materialSource(asset) === 'unknown'
             ? '请核对导入的' + spec.name + '是否适合当前微信专辑。'
             : '当前是通用' + spec.name + '，请生成该专辑的微信版。'
-          : '请准备' + spec.name + '（' + spec.width + '×' + spec.height + '）。',
-        required,
-      )
+      issue(spec.filename, message, required)
       continue
     }
     try {

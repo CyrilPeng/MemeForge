@@ -101,6 +101,19 @@ test('一次视觉请求按实际送审的定妆及静、动图分别评分，�
   assert.ok(job.findings.every((finding) => findingSchema.safeParse(finding).success))
 })
 
+test('评分提示词把 95–100 限定为完全一致，并禁止因观感良好默认高分', async (t) => {
+  const { model, review } = await batch(t)
+  model.report = { issues: [], identities: [rating] }
+  await review()
+  const instructions = model.calls[0].messages[0].content
+  assert.match(instructions, /95–100 仅用于与定妆完全一致、无任何可见差异/)
+  assert.match(instructions, /不得因为整体观感良好而默认给高分；只要发现可见差异就应低于 90/)
+  // 其余指令与输出格式保持不变。
+  assert.match(instructions, /只有提供角色定妆图时才评角色一致性/)
+  assert.match(instructions, /低于 70 需指出具体走样部位/)
+  assert.match(instructions, /仅输出 JSON/)
+})
+
 test('旧报告沿用已有字段，缺少定妆和纯文字作品不采用模型推测的评分', async (t) => {
   const { job, context, model, review } = await batch(t)
   model.report = { issues: [issue] }

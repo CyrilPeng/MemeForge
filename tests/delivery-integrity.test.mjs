@@ -103,11 +103,50 @@ test('普通物料不会随专辑开关或 ZIP 往返升级；无来源的旧图
   )
   const cold = await new Store(store.directory, { env: {} }).initialize()
   assert.equal(cold.getProject(recovered.id).materialVersions.cover[0].materialSource, 'wechat')
-  await request(where(recovered.id) + '/plan', 'PUT', {
+  // 改名与改介绍不再使已确认的微信物料过期。
+  const renamed = await request(where(recovered.id) + '/plan', 'PUT', {
     ...recovered.plan,
+    name: '换了名字',
     introduction: '新年拜年',
   })
+  assert.deepEqual(await pending(recovered.id), [])
+  // 改前六项清单仍然会过期，并可在上架物料里确认沿用。
+  await request(where(recovered.id) + '/plan', 'PUT', {
+    ...renamed.plan,
+    stickers: renamed.plan.stickers.map((item, index) =>
+      index === 0 ? { ...item, prompt: item.prompt + '，戴上圣诞帽' } : item,
+    ),
+  })
   assert.deepEqual(await pending(recovered.id), required)
+  const staleCheck = await request(where(recovered.id) + '/export-check?profile=wechat-static')
+  for (const id of required)
+    assert.ok(
+      staleCheck.issues.some(
+        (issue) => issue.path === id + '.png' && issue.blocking && issue.message.includes('已过期'),
+      ),
+      JSON.stringify(staleCheck.issues),
+    )
+  for (const id of required) {
+    const current = await request(where(recovered.id))
+    recovered = await request(where(recovered.id) + '/materials/' + id + '/confirm', 'POST', {
+      assetId: current.materials[id].id,
+      revision: current.revision,
+    })
+    assert.equal(recovered.materials[id].stale, false)
+    assert.deepEqual(
+      recovered.materialVersions[id].find(
+        ({ id: assetId }) => assetId === recovered.materials[id].id,
+      ),
+      recovered.materials[id],
+    )
+  }
+  assert.deepEqual(await pending(recovered.id), [])
+  const kept = await request(where(recovered.id) + '/export-check?profile=wechat-static')
+  for (const id of required) assert.ok(!kept.issues.some((issue) => issue.path === id + '.png'), id)
+  const reloaded = (await new Store(store.directory, { env: {} }).initialize()).getProject(
+    recovered.id,
+  )
+  for (const id of required) assert.equal(reloaded.materials[id].stale, false, id)
 })
 
 test('完整备份可在空工作台恢复，截断 PNG 或 GIF 时指出文件且不输出 ZIP', async (t) => {

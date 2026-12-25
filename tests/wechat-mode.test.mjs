@@ -4,10 +4,15 @@ import { createHash } from 'node:crypto'
 import { Store } from '../server/store.mjs'
 import { createExport, validateExport } from '../server/export.mjs'
 import { targetsFor } from '../server/jobs.mjs'
+import {
+  confirmImportedMaterial,
+  legacyMaterialSignature,
+  materialSignature,
+} from '../server/versions.mjs'
+import { WECHAT_APPRECIATION_IDS, WECHAT_MATERIALS, defaultPlan } from '../server/specs.mjs'
 import JSZip from 'jszip'
 import sharp from 'sharp'
 import { normalizeWechatMaterial } from '../server/images.mjs'
-import { WECHAT_MATERIALS } from '../server/specs.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
 import { confirmedJob, connectMockImage, fixture, json, listen, readBody } from './helpers.mjs'
 import { characterPlan } from './sticker-fixtures.mjs'
@@ -356,17 +361,133 @@ test('新建的纯文字微信专辑随整套表情生成必备物料，无须�
   assert.ok(guide.sourcePngId)
 })
 
-test('微信插画横幅随主题及前六项构图更新，含义词不触发重绘', async () => {
-  const { materialSignature } = await import('../server/versions.mjs')
-  const { defaultPlan } = await import('../server/specs.mjs')
+test('微信物料签名不再绑定专辑名与介绍，角色、画风、文字模式和前六项清单仍会触发重绘', () => {
+  const illustrated = ['banner', 'cover', 'icon']
+  const ids = [...illustrated, ...WECHAT_APPRECIATION_IDS]
   const plan = defaultPlan(8)
-  const sign = () => materialSignature(plan, 'banner', true)
-  const a = sign()
-  plan.stickers[0].wechatKeyword = '你好'
-  assert.equal(sign(), a)
+  const sign = (target = plan) => ids.map((id) => materialSignature(target, id, true))
+  const legacy = (target = plan) => ids.map((id) => legacyMaterialSignature(target, id, true))
+  const baseline = sign()
+  const legacyBaseline = legacy()
+  // 横幅与封面、图标共用同一份输入集合。
+  assert.equal(materialSignature(plan, 'banner', true), materialSignature(plan, 'cover', true))
+  assert.equal(materialSignature(plan, 'cover', true), materialSignature(plan, 'icon', true))
+
+  // 改名、改介绍、改含义词都不再使微信物料过期。
+  plan.name = '换了个名字'
   plan.introduction = '雪夜滑冰'
-  assert.notEqual(sign(), a)
-  const b = sign()
-  plan.stickers[1].prompt = '围巾随风飘起'
-  assert.notEqual(sign(), b)
+  plan.stickers[0].wechatKeyword = '你好'
+  assert.deepEqual(sign(), baseline)
+  // 旧公式仍然绑定主题，用于识别升级前生成的素材。
+  assert.notDeepEqual(legacy(), legacyBaseline)
+
+  const changed = (mutate) => {
+    const next = structuredClone(plan)
+    mutate(next)
+    return next
+  }
+  const invalidates = (mutate) => {
+    const next = changed(mutate)
+    return illustrated.some((id, index) => materialSignature(next, id, true) !== baseline[index])
+  }
+  assert.ok(invalidates((next) => (next.character = '一只戴围巾的橘猫')))
+  assert.ok(invalidates((next) => (next.style = '水彩淡彩，柔和笔触')))
+  assert.ok(invalidates((next) => (next.textMode = 'text-only')))
+  assert.ok(invalidates((next) => (next.stickers[0].label = '收到啦')))
+  assert.ok(invalidates((next) => (next.stickers[1].prompt = '围巾随风飘起')))
+  assert.ok(!invalidates((next) => (next.stickers[7].prompt = '第七张不在前六项之内')))
+  // 赞赏图只跟随角色、画风和文字模式。
+  const thanks = WECHAT_APPRECIATION_IDS.map((id) => materialSignature(plan, id, true))
+  const relabelled = changed((next) => (next.stickers[0].label = '收到啦'))
+  assert.deepEqual(
+    WECHAT_APPRECIATION_IDS.map((id) => materialSignature(relabelled, id, true)),
+    thanks,
+  )
+  const restyled = changed((next) => (next.style = '水彩淡彩，柔和笔触'))
+  assert.notDeepEqual(
+    WECHAT_APPRECIATION_IDS.map((id) => materialSignature(restyled, id, true)),
+    thanks,
+  )
+})
+
+test('改名改介绍后微信物料保持有效；清单或定妆变化后过期物料可确认沿用并通过预检', async (t) => {
+  const { store, request } = await fixture(t, { seed: 'wechat' })
+  const project = store.listProjects()[0]
+  const route = '/projects/' + project.id
+  await request(route + '/wechat-mode', 'PUT', {
+    enabled: true,
+    appreciationIds: ['thanks-guide', 'thanks'],
+  })
+  const pending = async () =>
+    (
+      await request(route + '/estimate', 'POST', { kind: 'materials', materialMode: 'wechat' })
+    ).targets.map((item) => item.id)
+  const check = () => request(route + '/export-check?profile=wechat-static')
+  const ready = await check()
+  assert.equal(ready.ready, true, JSON.stringify(ready.issues))
+  assert.deepEqual(await pending(), [])
+
+  // 改名与改介绍不再作废任何微信物料。
+  const renamed = await request(route + '/plan', 'PUT', {
+    ...project.plan,
+    name: '西瓜喵寒假',
+    introduction: '雪夜滑冰',
+  })
+  assert.deepEqual(await pending(), [])
+  assert.equal((await check()).ready, true)
+  for (const id of ['banner', 'cover', 'icon', 'thanks-guide', 'thanks'])
+    assert.equal(renamed.materials[id].stale, false)
+
+  // 角色变化仍然使全部微信物料过期，预检文案区分缺失与过期。
+  await request(route + '/plan', 'PUT', { ...renamed.plan, character: '一只戴围巾的橘猫' })
+  assert.deepEqual(await pending(), ['banner', 'cover', 'icon', 'thanks-guide', 'thanks'])
+  const stale = await check()
+  assert.equal(stale.ready, false)
+  for (const id of ['banner', 'cover', 'icon'])
+    assert.ok(
+      stale.issues.some(
+        (issue) => issue.path === id + '.png' && issue.blocking && issue.message.includes('已过期'),
+      ),
+      JSON.stringify(stale.issues),
+    )
+  const missing = structuredClone(store.getProject(project.id))
+  delete missing.materials.icon
+  const missingCheck = await validateExport(store, missing, { profile: 'wechat-static' })
+  assert.ok(
+    missingCheck.issues.some(
+      (issue) => issue.path === 'icon.png' && issue.message.startsWith('请准备聊天页图标'),
+    ),
+  )
+  const unknown = structuredClone(store.getProject(project.id))
+  unknown.materials.icon = { ...unknown.materials.icon, stale: false, materialSource: 'unknown' }
+  const unknownCheck = await validateExport(store, unknown, { profile: 'wechat-static' })
+  assert.ok(
+    unknownCheck.issues.some(
+      (issue) => issue.path === 'icon.png' && issue.message.startsWith('请核对导入的聊天页图标'),
+    ),
+  )
+
+  // 过期物料可以在上架物料里确认沿用，确认后重新参与导出预检。
+  const before = structuredClone(store.getProject(project.id).materialVersions)
+  const confirmed = await request(route + '/materials/cover/confirm', 'POST', {
+    assetId: store.getProject(project.id).materials.cover.id,
+    revision: store.getProject(project.id).revision,
+  })
+  assert.equal(confirmed.materials.cover.stale, false)
+  assert.equal(
+    confirmed.materials.cover.signature,
+    materialSignature(confirmed.plan, 'cover', true),
+  )
+  assert.deepEqual(confirmed.materialVersions.cover.length, before.cover.length)
+  assert.deepEqual(
+    confirmed.materialVersions.cover.find(({ id }) => id === confirmed.materials.cover.id),
+    confirmed.materials.cover,
+  )
+  const kept = await check()
+  assert.ok(!kept.issues.some((issue) => issue.path === 'cover.png'))
+  assert.ok(kept.issues.some((issue) => issue.path === 'banner.png' && issue.blocking))
+  // 定妆不同的旧物料不能被确认沿用。
+  const other = structuredClone(store.getProject(project.id))
+  other.materials.cover.sourcePortraitId = 'other-portrait'
+  assert.equal(confirmImportedMaterial(other, 'cover'), false)
 })

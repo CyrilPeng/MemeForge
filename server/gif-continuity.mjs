@@ -250,6 +250,281 @@ function interruption(frames, steps, i) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Connected-region criteria.
+//
+// The distance based checks above normalise by the whole artwork, so a small
+// prop or a single limb never reaches their thresholds. The two checks below
+// work on absolute changed area instead: they look for a compact region of
+// pixels which appears or disappears, and they are deliberately conservative —
+// every finding is reported with medium confidence so that it only ever shows
+// up as a suggestion in the report.
+// ---------------------------------------------------------------------------
+
+const PIXELS = SIZE * SIZE
+const SAME = 32 // palette and redraw noise: below this two pixels count as identical
+const CLEAR = 60 // a real colour or silhouette change
+const NOVEL_RADIUS = 3 // how far a shifted copy may hide and still be recognised
+const PROP_MIN = 12 // the smallest prop worth reporting, in pixels
+const PROP_MAX = 0.08 // ... and the largest, relative to the foreground
+const PROP_FILL = 0.4 // compactness of the prop inside its bounding box
+const PROP_NOVEL = 0.9 // share of the region whose content is genuinely new
+const PROP_STABLE = 0.9 // share of the region that was quiet before and after
+const PROP_SHARE = 0.6 // the prop must dominate the odd region of its frame
+const LIMB_MIN = 0.01 // limb sized, relative to the foreground area
+const LIMB_MAX = 0.1
+const LIMB_FILL = 0.5
+const LIMB_RADIUS = 20 // neighbourhood used for the counterpart and quiet tests
+const LIMB_COUNTERPART = 0.2 // opposite silhouette change allowed nearby
+const LIMB_QUIET = 0.3 // silhouette change allowed nearby in the adjacent step
+const LIMB_ATTACHED = 2 // a limb hangs on to the body within this distance
+const LIMB_BODY = 0.05 // ... and covers at least this share of the region
+const LIMB_THICK = 6 // average thickness of a limb, in pixels
+
+// Compact 8-connected regions of a boolean mask, largest first. The walk
+// buffers are reused: a long GIF labels a mask per frame and per direction.
+const seen = new Uint8Array(PIXELS)
+const stack = new Int32Array(PIXELS)
+function regions(mask, minArea) {
+  seen.fill(0)
+  const found = []
+  for (let start = 0; start < PIXELS; start++) {
+    if (!mask[start] || seen[start]) continue
+    seen[start] = 1
+    let top = 0
+    stack[top++] = start
+    const pixels = []
+    let minX = SIZE
+    let maxX = 0
+    let minY = SIZE
+    let maxY = 0
+    while (top) {
+      const p = stack[--top]
+      pixels.push(p)
+      const x = p % SIZE
+      const y = (p - x) / SIZE
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy
+        if (ny < 0 || ny >= SIZE) continue
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx
+          if (nx < 0 || nx >= SIZE) continue
+          const q = ny * SIZE + nx
+          if (mask[q] && !seen[q]) {
+            seen[q] = 1
+            stack[top++] = q
+          }
+        }
+      }
+    }
+    if (pixels.length < minArea) continue
+    const width = maxX - minX + 1
+    const height = maxY - minY + 1
+    found.push({
+      area: pixels.length,
+      pixels,
+      minX,
+      maxX,
+      minY,
+      maxY,
+      width,
+      height,
+      fill: pixels.length / (width * height),
+    })
+  }
+  return found.sort((a, b) => b.area - a.area)
+}
+
+function countNear(mask, blob, radius) {
+  if (!mask) return 0
+  let total = 0
+  const top = Math.max(0, blob.minY - radius)
+  const bottom = Math.min(SIZE - 1, blob.maxY + radius)
+  const left = Math.max(0, blob.minX - radius)
+  const right = Math.min(SIZE - 1, blob.maxX + radius)
+  for (let y = top; y <= bottom; y++) {
+    const row = y * SIZE
+    for (let x = left; x <= right; x++) if (mask[row + x]) total++
+  }
+  return total
+}
+
+function countMask(mask) {
+  let total = 0
+  for (let p = 0; p < PIXELS; p++) total += mask[p]
+  return total
+}
+
+// True when the pixel of `source` cannot be found anywhere near it in `other`,
+// which rules out a detail that merely shifted or a surface that was revealed.
+function unseen(source, other, p) {
+  const x = p % SIZE
+  const y = (p - x) / SIZE
+  const i = p * 4
+  for (let dy = -NOVEL_RADIUS; dy <= NOVEL_RADIUS; dy++) {
+    const ny = y + dy
+    if (ny < 0 || ny >= SIZE) continue
+    for (let dx = -NOVEL_RADIUS; dx <= NOVEL_RADIUS; dx++) {
+      const nx = x + dx
+      if (nx < 0 || nx >= SIZE) continue
+      if (contrast(source, other, i, (ny * SIZE + nx) * 4) <= SAME) return false
+    }
+  }
+  return true
+}
+
+// Foreground pixels added and removed when moving into each frame. A GIF that
+// does not loop has no transition into its first frame.
+function silhouetteChanges(frames, repeat) {
+  return frames.map((frame, i) => {
+    if (!i && !repeat) return null
+    const before = frames.at(i - 1).pixels
+    const after = frame.pixels
+    const gain = new Uint8Array(PIXELS)
+    const loss = new Uint8Array(PIXELS)
+    for (let p = 0; p < PIXELS; p++) {
+      const alpha = p * 4 + 3
+      const was = before[alpha] >= 128
+      const now = after[alpha] >= 128
+      if (was === now) continue
+      if (now) gain[p] = 1
+      else loss[p] = 1
+    }
+    return { gain, loss }
+  })
+}
+
+// A prop which exists in exactly one frame: the region differs from both
+// neighbours, the neighbours agree with each other, the content cannot be found
+// anywhere near it in the frames that lack it, and the surface around it was
+// quiet before and after. Blinks, shifted details and passing motion all fail
+// one of those tests.
+function propIssue(frames, index, area) {
+  const count = frames.length
+  const before = frames.at(index - 1).pixels
+  const current = frames[index].pixels
+  const after = frames[(index + 1) % count].pixels
+  const prior = frames.at(index - 2).pixels
+  const following = frames[(index + 2) % count].pixels
+  const mask = new Uint8Array(PIXELS)
+  let odd = 0
+  for (let p = 0; p < PIXELS; p++) {
+    const i = p * 4
+    if (contrast(before, current, i) < CLEAR) continue
+    if (contrast(current, after, i) < CLEAR) continue
+    if (contrast(before, after, i) > SAME) continue
+    mask[p] = 1
+    odd++
+  }
+  for (const blob of regions(mask, PROP_MIN)) {
+    if (blob.area > area * PROP_MAX || blob.fill < PROP_FILL) continue
+    let drawn = 0
+    for (const p of blob.pixels) if (current[p * 4 + 3] >= 128) drawn++
+    // A region drawn over an opaque surface can only be reported as something
+    // that appeared; a vanished detail is indistinguishable from a blink.
+    const appeared = drawn >= blob.area / 2
+    const source = appeared ? current : before
+    const missing = appeared ? before : current
+    let novel = 0
+    let stable = 0
+    for (const p of blob.pixels) {
+      if (unseen(source, missing, p)) novel++
+      const i = p * 4
+      if (contrast(before, prior, i) <= SAME && contrast(after, following, i) <= SAME) stable++
+    }
+    if (novel < blob.area * PROP_NOVEL || stable < blob.area * PROP_STABLE) continue
+    // A limb that merely moved leaves a comparable region behind in the same
+    // frame, and redrawn frames change a few percent of the canvas every step,
+    // which buries a prop sized region. Only report when the prop dominates.
+    if (blob.area < odd * PROP_SHARE) continue
+    return {
+      code: 'object',
+      confidence: 'medium',
+      message: appeared
+        ? '出现一块前一帧和后一帧都没有的紧凑区域，请核对道具是否凭空出现。'
+        : '消失了一块前一帧和后一帧都有的紧凑区域，请核对道具是否漏画。',
+    }
+  }
+}
+
+// A limb sized chunk of the silhouette which appears or vanishes within a
+// single step. A limb that merely moves keeps its area: it vacates as much
+// foreground as it occupies nearby, and the same region keeps changing in the
+// neighbouring step. A limb that swaps sides leaves no counterpart behind, and
+// it stays attached to the body, which separates it from a loose prop.
+function limbIssue(frames, maps, index, area) {
+  const map = maps[index]
+  if (!map) return
+  const previous = maps.at(index - 1)
+  const following = maps[(index + 1) % maps.length]
+  let body
+  for (const [appeared, mask, counterpart, adjacent] of [
+    [true, map.gain, map.loss, previous],
+    [false, map.loss, map.gain, following],
+  ]) {
+    // Without the neighbouring step there is no way to tell a pop from a move.
+    if (!adjacent) continue
+    for (const blob of regions(mask, PROP_MIN)) {
+      if (blob.fill < LIMB_FILL || blob.area < area * LIMB_MIN || blob.area > area * LIMB_MAX)
+        continue
+      // A one or two pixel sliver is the edge of a shifted drawing, not a limb.
+      if (blob.area < Math.max(blob.width, blob.height) * LIMB_THICK) continue
+      if (countNear(counterpart, blob, LIMB_RADIUS) > blob.area * LIMB_COUNTERPART) continue
+      const quiet =
+        countNear(adjacent.gain, blob, LIMB_RADIUS) + countNear(adjacent.loss, blob, LIMB_RADIUS)
+      if (quiet > blob.area * LIMB_QUIET) continue
+      body ??= sharedSilhouette(frames.at(index - 1).pixels, frames[index].pixels)
+      if (countNear(body, blob, LIMB_ATTACHED) < blob.area * LIMB_BODY) continue
+      if (rigidMotion(frames.at(index - 1), frames[index])) continue
+      const moved = countMask(counterpart) - countNear(counterpart, blob, LIMB_RADIUS)
+      const relocated = moved >= blob.area / 2
+      return {
+        code: 'jump',
+        confidence: 'medium',
+        message: relocated
+          ? '一块肢体大小的轮廓在同一帧内换了位置，其余画面基本稳定，请补充过渡。'
+          : appeared
+            ? '一块肢体大小的轮廓凭空出现，旧位置没有对应的消失，请检查肢体是否换位。'
+            : '一块肢体大小的轮廓突然消失，新位置没有对应的出现，请检查肢体是否换位。',
+      }
+    }
+  }
+}
+
+// Foreground which is present on both sides of a transition: the body the limb
+// has to hang on to.
+function sharedSilhouette(before, after) {
+  const shared = new Uint8Array(PIXELS)
+  for (let p = 0; p < PIXELS; p++) {
+    const alpha = p * 4 + 3
+    if (before[alpha] >= 128 && after[alpha] >= 128) shared[p] = 1
+  }
+  return shared
+}
+
+// A frame which is the previous one moved or turned as a whole is not a limb
+// change, however large the silhouette difference looks.
+function rigidMotion(before, after) {
+  if (translated(before, after)) return true
+  let best = 0
+  let error = rotationError(before, after, 0, 5)
+  function consider(angle) {
+    const score = rotationError(before, after, angle, 5)
+    if (score < error) {
+      best = angle
+      error = score
+    }
+  }
+  for (let angle = -10; angle <= 10; angle++) consider(angle)
+  consider(best - 0.5)
+  consider(best + 0.5)
+  return rotationError(before, after, best, 1) <= before.area * 0.0015
+}
+
 export async function inspectGifContinuity(bytes, { signal } = {}) {
   signal?.throwIfAborted()
   const gif = sharp(bytes, { animated: true, limitInputPixels: 30_000_000, failOn: 'error' })
@@ -280,27 +555,50 @@ export async function inspectGifContinuity(bytes, { signal } = {}) {
 
   const findings = []
   const repeat = loop !== 1
+  const maps = silhouetteChanges(frames, repeat)
+  const area = Math.max(...frames.map((frame) => frame.area))
   const motion = steps
     .slice(repeat ? 0 : 1)
     .filter((step) => step > 0.01)
     .sort((a, b) => b - a)
+  let spike = -1
   if (motion.length >= 3 && motion[0] > Math.max(0.22, 2 * motion[1])) {
-    const i = steps.indexOf(motion[0], repeat ? 0 : 1)
+    spike = steps.indexOf(motion[0], repeat ? 0 : 1)
     findings.push({
-      code: i ? 'jump' : 'loop',
-      frame: i ? i + 1 : pages,
-      message: i
-        ? `第 ${i} 帧到第 ${i + 1} 帧的变化明显大于其他帧，请检查是否缺少过渡。`
+      code: spike ? 'jump' : 'loop',
+      frame: spike ? spike + 1 : pages,
+      message: spike
+        ? `第 ${spike} 帧到第 ${spike + 1} 帧的变化明显大于其他帧，请检查是否缺少过渡。`
         : `第 ${pages} 帧切回第 1 帧时画面跳变明显，请检查首尾姿势并补充过渡。`,
       confidence: 'high',
     })
   }
+  // Frames already explained by an existing finding: the transition which
+  // carries the spike, and the frames in which a reported interruption
+  // recovers. The region criteria below only fill the remaining gaps.
+  let covered = -1
   for (let i = 0; i < pages; i++) {
     if (!repeat && (i === 0 || i === pages - 1)) continue
-    if (steps[i] < 0.005) continue
-    const single = interruption(frames, steps, i) ?? patchIssue(frames, i, 1)
-    const issue = single ?? (pages >= 6 && (repeat || i + 2 < pages) && patchIssue(frames, i, 2))
-    if (issue) findings.push({ ...issue, frame: i + 1, message: `第 ${i + 1} 帧${issue.message}` })
+    let issue
+    let span = 0
+    if (steps[i] >= 0.005) {
+      issue = interruption(frames, steps, i) ?? patchIssue(frames, i, 1)
+      if (issue) span = 1
+      else if (pages >= 6 && (repeat || i + 2 < pages)) {
+        issue = patchIssue(frames, i, 2)
+        if (issue) span = 2
+      }
+    }
+    if (issue) {
+      findings.push({ ...issue, frame: i + 1, message: `第 ${i + 1} 帧${issue.message}` })
+      covered = i + span
+      continue
+    }
+    if (i === spike || i <= covered) continue
+    const flanked = repeat || (i >= 2 && i + 2 < pages)
+    const fresh =
+      limbIssue(frames, maps, i, area) ?? (flanked ? propIssue(frames, i, area) : undefined)
+    if (fresh) findings.push({ ...fresh, frame: i + 1, message: `第 ${i + 1} 帧${fresh.message}` })
   }
   return findings.sort((a, b) => a.confidence.localeCompare(b.confidence)).slice(0, 3)
 }

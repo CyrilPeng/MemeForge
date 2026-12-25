@@ -35,6 +35,8 @@ test('素材 ZIP 导入可恢复原图片，并保留完整工程备份所需的
   const full = await upload(await download(route + '/backup'))
   assert.equal(full.status, 201)
   const recovered = await full.json()
+  // 与原件同名时追加后缀，完整工程备份同样适用。
+  assert.equal(recovered.plan.name, '备份测试（导入）')
   assert.equal(recovered.jobs.find((job) => job.id === generated.job.id).estimateId, estimateId)
   assert.equal(recovered.jobs.find((job) => job.id === animated.job.id).estimateId, undefined)
 
@@ -51,12 +53,18 @@ test('素材 ZIP 导入可恢复原图片，并保留完整工程备份所需的
     assert.equal(response.status, 201)
     const imported = await response.json()
     assert.notEqual(imported.id, source.id)
-    assert.deepEqual(imported.plan, plan)
+    assert.deepEqual(imported.plan, { ...plan, name: '备份测试（导入）' })
     assert.equal(Object.keys(imported.stickers).length, 8)
     assert.equal(Boolean(imported.stickers['01'].gif), profile !== 'wechat-static')
     assert.equal(imported.stickers['01'].png.inspection.width, 240)
     assert.ok(imported.materials['thanks-guide'])
     assert.deepEqual(imported.wechatAppreciationIds, ['thanks-guide'])
+    // 改名后缀含标点，而 plan.wechatName 不随导入改名，微信导出前须另填合规的专辑名称。
+    if (profile !== 'archive')
+      await request('/projects/' + imported.id + '/plan', 'PUT', {
+        ...imported.plan,
+        wechatName: '备份测试',
+      })
 
     const restored = await JSZip.loadAsync(await download('/projects/' + imported.id + query))
     const images = Object.keys(original.files).filter((name) => /\.(png|gif)$/u.test(name))

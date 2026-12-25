@@ -350,11 +350,18 @@ export function MaterialsPanel({
           const wechat = project.wechatMode
           const appreciation = wechat && !spec.wechat.required
           const current = isMaterialReady(asset, wechat)
-          const reviewable =
+          const needsReview =
             wechat &&
             asset &&
             (materialSource(asset) === 'unknown' ||
               (spec.id === 'banner' && asset.needsThemeConfirmation))
+          const staleConfirmable =
+            wechat &&
+            asset &&
+            asset.wechat &&
+            asset.stale &&
+            (!asset.sourcePortraitId || asset.sourcePortraitId === project.selectedPortraitId)
+          const reviewable = Boolean(needsReview || staleConfirmable)
           return (
             <article
               key={spec.id}
@@ -380,7 +387,14 @@ export function MaterialsPanel({
                   </div>
                 )}
                 {asset?.stale && (
-                  <span className="stale-tag">
+                  <span
+                    className="stale-tag"
+                    title={
+                      asset.needsThemeConfirmation
+                        ? '这张横幅的主题尚未核对'
+                        : '清单或定妆已变更，这张图不再对应当前清单'
+                    }
+                  >
                     {asset.needsThemeConfirmation ? '待核对主题' : '需要更新'}
                   </span>
                 )}
@@ -390,7 +404,7 @@ export function MaterialsPanel({
                   !current &&
                   (!appreciation || optional.has(spec.id)) && (
                     <span className="stale-tag">
-                      {reviewable ? '待核对微信用途' : '可生成微信版'}
+                      {needsReview ? '待核对微信用途' : '可生成微信版'}
                     </span>
                   )}
               </div>
@@ -419,7 +433,9 @@ export function MaterialsPanel({
               )}
               {reviewable && (
                 <p className="material-guidance">
-                  请核对原图的主题、构图和背景；符合本专辑微信投稿要求时可沿用这张图片。
+                  {needsReview
+                    ? '请核对原图的主题、构图和背景；符合本专辑微信投稿要求时可沿用这张图片。'
+                    : '清单或定妆已变更；这张图仍符合本专辑投稿要求时可确认沿用。'}
                 </p>
               )}
               <div className="material-actions">
@@ -429,7 +445,11 @@ export function MaterialsPanel({
                     disabled={busy}
                     onClick={() => onConfirmMaterial(spec.id)}
                   >
-                    {spec.id === 'banner' ? '确认沿用这张横幅' : '确认用作微信' + spec.name}
+                    {needsReview
+                      ? spec.id === 'banner'
+                        ? '确认沿用这张横幅'
+                        : '确认用作微信' + spec.name
+                      : '确认沿用这张' + spec.name}
                   </button>
                 )}
                 {asset && (
@@ -441,6 +461,9 @@ export function MaterialsPanel({
                 <button
                   className="button small secondary"
                   disabled={busy || !materialReady || (appreciation && !optional.has(spec.id))}
+                  title={
+                    appreciation && !optional.has(spec.id) ? '先在上方勾选这项赞赏物料' : undefined
+                  }
                   onClick={() =>
                     onGenerate({
                       kind: 'materials',
@@ -453,6 +476,9 @@ export function MaterialsPanel({
                   {asset ? '重新生成' : '生成'}
                 </button>
               </div>
+              {appreciation && !optional.has(spec.id) && (
+                <p className="material-guidance">先在上方勾选这项赞赏物料。</p>
+              )}
             </article>
           )
         })}
