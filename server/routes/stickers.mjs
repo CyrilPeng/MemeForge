@@ -13,6 +13,7 @@ import { captionQuery, imageUploadSchema, stickerRepairSchema } from '../schemas
 import { safeProviderError } from '../providers.mjs'
 import { exportProject, WECHAT_STICKER_LIMIT } from '../export.mjs'
 import { renderGifArtwork, renderStickerDownload } from '../captions.mjs'
+import { currentGif, prepareRedraw, redrawFrame, verifyRedraw } from '../frame-redraw.mjs'
 
 const downloadQuery = z.object({
   format: z.enum(['png', 'gif']),
@@ -20,12 +21,24 @@ const downloadQuery = z.object({
   still: z.enum(['true', 'false']).optional(),
   compression: z.literal('wechat').optional(),
 })
+const frameNumber = z.number().int().min(1).max(60)
+const correction = z.string().trim().min(1, '请填写这一帧的修正要求。').max(2000)
+const redrawBody = z.object({
+  assetId: z.uuid(),
+  frame: frameNumber,
+  note: correction,
+  estimateId: z.string().optional(),
+})
 const gifEditBody = z
   .object({
     assetId: z.string().uuid(),
     delays: z.array(z.number().int().min(10).max(10000).multipleOf(10)).min(2).max(60).optional(),
     replacement: z
-      .object({ frame: z.number().int().min(1).max(60), dataUrl: imageUploadSchema })
+      .object({
+        frame: frameNumber,
+        dataUrl: imageUploadSchema,
+        redraw: z.object({ model: z.string(), note: correction, signature: z.string() }).optional(),
+      })
       .optional(),
   })
   .refine(({ delays, replacement }) => delays || replacement, '请调整时长或选择替换图片。')
@@ -65,9 +78,14 @@ export function registerStickers(app, context) {
         return response
           .status(422)
           .json({ error: `历史画面与「${duplicate.label}」高度重复，请选择其他版本。` })
-      selectStickerVersion(project, item, version)
-      await store.saveProject(project)
-      response.json(project)
+      await editProject(project, async () => {
+        const updated = structuredClone(project)
+        const restored = updated.stickers[item.id].versions.find((asset) => asset.id === version.id)
+        selectStickerVersion(updated, item, restored)
+        await store.saveProject(updated)
+        Object.assign(project, updated)
+        response.json(project)
+      })
     },
   )
   app.post('/api/projects/:id/stickers/:stickerId/repair', async (request, response) => {
@@ -150,16 +168,48 @@ export function registerStickers(app, context) {
       })
     },
   )
-  app.put('/api/projects/:id/stickers/:stickerId/gif-frames', async (request, response) => {
+  const gifFrames = '/api/projects/:id/stickers/:stickerId/gif-frames'
+  app.post(gifFrames + '/redraw/estimate', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    const options = redrawBody.parse(request.body)
+    const { estimate } = await editProject(project, () =>
+      prepareRedraw(store, project, request.params.stickerId, options),
+    )
+    response.json(estimate)
+  })
+  app.post(gifFrames + '/redraw', async (request, response) => {
+    const project = store.getProject(request.params.id)
+    const options = redrawBody.parse(request.body)
+    const signal = abortOnClose(response)
+    await editProject(project, async () => {
+      const prepared = await prepareRedraw(store, project, request.params.stickerId, options)
+      if (options.estimateId !== prepared.estimate.estimateId)
+        return response.status(409).json({
+          code: options.estimateId ? 'estimate_changed' : 'estimate_required',
+          error: options.estimateId ? '估算已变化，请重新核对后确认。' : '请先确认本次生图估算。',
+          estimate: prepared.estimate,
+        })
+      try {
+        const replacement = await redrawFrame(store, project, prepared, options, signal)
+        response.json({ replacement, project })
+      } catch (error) {
+        response.status(error.status || 422).json({
+          error: safeProviderError(error, prepared.settings),
+          project,
+        })
+      }
+    })
+  })
+  app.put(gifFrames, async (request, response) => {
     const project = store.getProject(request.params.id)
     const stickerId = request.params.stickerId
     const { assetId, delays, replacement } = gifEditBody.parse(request.body)
     response.json(
       await editProject(project, async () => {
-        const state = project.stickers[stickerId]
-        const previous = state?.gif
-        if (!previous || previous.id !== assetId || state.gifStale || state.stale)
-          throw Object.assign(new Error('动图已更新或失效，请重新打开最新版本。'), { status: 409 })
+        const previous = currentGif(project, stickerId, assetId)
+        const origin = replacement?.redraw
+          ? verifyRedraw(project, stickerId, assetId, replacement)
+          : { model: '本地动图编辑' }
         const source = await renderGifArtwork(store, project, stickerId, previous)
         const bytes = await editStickerGif(source, {
           delays,
@@ -169,9 +219,10 @@ export function registerStickers(app, context) {
           },
         })
         const inspection = await checkImage(bytes, 240, 240, { gif: true })
+        const writer = store.jobAssetWriter(project)
         const asset = {
-          ...(await store.asset(project.id, 'sticker-' + stickerId + '.gif', bytes, {
-            model: '本地动图编辑',
+          ...(await writer.asset(project.id, 'sticker-' + stickerId + '.gif', bytes, {
+            ...origin,
             demo: previous.demo,
           })),
           inspection,
@@ -181,14 +232,16 @@ export function registerStickers(app, context) {
           captionEditable: previous.captionEditable,
           sourcePngId: previous.sourcePngId,
           animationSignature: previous.animationSignature,
+          storyboard: previous.storyboard,
         }
-        state.gif = asset
-        state.versions.push({ ...asset, type: 'gif' })
+        const updated = structuredClone(project)
+        updated.stickers[stickerId].gif = asset
+        updated.stickers[stickerId].versions.push({ ...asset, type: 'gif' })
         try {
-          return await store.saveProject(project)
+          await store.saveProject(updated)
+          return Object.assign(project, updated)
         } catch (error) {
-          state.versions.pop()
-          state.gif = previous
+          await writer.discardUnused()
           throw error
         }
       }),

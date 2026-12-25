@@ -1,5 +1,10 @@
 import { generateQuickGif } from '../quick-gif.mjs'
 import { quickGifSchema } from '../schemas.mjs'
+import {
+  matchesSettingsVersion,
+  settingsChanged,
+  settingsVersionSchema,
+} from '../settings-version.mjs'
 
 export function registerQuickgif(app, context) {
   const {
@@ -17,7 +22,13 @@ export function registerQuickgif(app, context) {
     abortOnClose,
     sendGifReview,
   } = context
-  app.post('/api/quick-gif', async (request, response) => {
+  function checkSettings(request, response, next) {
+    const version = settingsVersionSchema.parse(request.body?.settingsVersion)
+    if (version && !matchesSettingsVersion(version, store.settingsClock))
+      return response.status(409).json({ error: settingsChanged })
+    next()
+  }
+  app.post('/api/quick-gif', checkSettings, async (request, response) => {
     const { buffer, animation } = await generateQuickGif({
       options: quickGifSchema.parse(request.body),
       settings: structuredClone(store.settings),
@@ -31,10 +42,10 @@ export function registerQuickgif(app, context) {
     response.type('image/gif').send(buffer)
   })
   app.get('/api/quick-gif/jobs/latest', (_request, response) => response.json(quickGif.describe()))
-  app.post('/api/quick-gif/jobs', async (request, response) => {
+  app.post('/api/quick-gif/jobs', checkSettings, async (request, response) => {
     response.status(202).json(await quickGif.start(quickGifSchema.parse(request.body)))
   })
-  app.post('/api/quick-gif/jobs/:id/retry', async (request, response) => {
+  app.post('/api/quick-gif/jobs/:id/retry', checkSettings, async (request, response) => {
     response.status(202).json(await quickGif.retry(request.params.id))
   })
   app.post('/api/quick-gif/jobs/:id/cancel', (request, response) => {

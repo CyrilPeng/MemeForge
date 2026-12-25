@@ -17,6 +17,50 @@ async function waitForJob(request, status) {
   assert.fail('未等到单张动图达到 ' + status)
 }
 
+test('单张动图按已核对的设置启动和重试，保留旧版无版本请求', async (t) => {
+  const { request } = await fixture(t)
+  const png = await sharp(Buffer.from(dogSvg())).png().toBuffer()
+  const models = []
+  const baseUrl = await listen(t, async (incoming, response) => {
+    models.push(JSON.parse(await readBody(incoming)).model)
+    if (models.length === 1) return json(response, { error: { message: '底图生成失败' } }, 503)
+    json(response, { data: [{ b64_json: png.toString('base64') }] })
+  })
+  const first = await request('/settings', 'PUT', { image: { baseUrl, model: 'first' } })
+  await request('/settings', 'PUT', {
+    baseVersion: first.version,
+    profileAction: { type: 'create', name: '备用' },
+  })
+  const current = await request('/settings', 'PUT', { image: { baseUrl, model: 'second' } })
+  const input = { prompt: '摇晃的柴犬', gifMode: 'motion', frames: 4 }
+  for (const route of ['/quick-gif', '/quick-gif/jobs']) {
+    const conflict = await request(route, 'POST', { ...input, settingsVersion: first.version }, 409)
+    assert.match(conflict.error, /模型配置已更新/)
+  }
+  assert.equal(await request('/quick-gif/jobs/latest'), null)
+  assert.deepEqual(models, [])
+
+  const job = await request(
+    '/quick-gif/jobs',
+    'POST',
+    { ...input, settingsVersion: current.version },
+    202,
+  )
+  const failed = await waitForJob(request, 'failed')
+  assert.deepEqual(failed.retryEstimate, { imageCalls: 1, planningCalls: 0 })
+  const repriced = await request('/settings', 'PUT', { pricing: { image: 0.3 } })
+  const retry = '/quick-gif/jobs/' + job.id + '/retry'
+  await request(retry, 'POST', { settingsVersion: current.version }, 409)
+  assert.deepEqual(await request('/quick-gif/jobs/latest'), failed)
+  assert.deepEqual(models, ['second'])
+  await request(retry, 'POST', { settingsVersion: repriced.version }, 202)
+  assert.equal((await waitForJob(request, 'completed')).id, job.id)
+
+  const legacy = await request('/quick-gif', 'POST', input, 200, { Accept: 'application/json' })
+  assert.match(legacy.preview, /^data:image\/gif;base64,/)
+  assert.deepEqual(models, ['second', 'second', 'second'])
+})
+
 test('单张动图底图检查点跨服务重启保留，重试直接绘制分镜并能逐帧复核', async (t) => {
   const { base, request, dataDirectory, store } = await fixture(t)
   const bottom = await sharp(Buffer.from(dogSvg())).png().toBuffer()

@@ -1,4 +1,10 @@
-export type AnimationDesign = { start: string; action: string; peak: string; loop: string }
+export type AnimationDesign = {
+  start: string
+  action: string
+  peak: string
+  loop: string
+  pace?: 'brisk' | 'normal' | 'gentle' | 'slow'
+}
 export type StickerPlan = {
   id: string
   label: string
@@ -101,10 +107,64 @@ export type JobParameters = {
   materialMode?: 'compose' | 'ai' | 'wechat'
 }
 export type GenerationTarget = { id: string; label: string; kind?: 'materials' }
-export type Job = {
+export type SuiteOptions = {
+  mode: 'trial' | 'full' | 'review' | 'repair'
+  animated: boolean
+  frames: number
+  duration?: number
+  vision: boolean
+  retries: number
+  repairBudget?: number
+  reportId?: string
+  selections?: number[]
+  custom?: { id: string; format: 'png' | 'gif'; assetId: string; message: string; frame?: number }
+  parallel: number
+  retryTrialId?: string
+  brief?: string
+  limit?: number
+}
+export type Finding = {
   id: string
-  kind: JobParameters['kind']
-  parameters: JobParameters
+  assetId: string
+  source: 'local' | 'vision'
+  format: 'png' | 'gif' | 'material'
+  message: string
+  frame?: number
+  code?: 'loop' | 'jump' | 'flash' | 'object' | 'sway' | 'identity' | 'repeat' | 'other'
+  confidence?: 'high' | 'medium'
+  corroborated?: boolean
+  ignored?: boolean
+}
+export type IdentityScore = {
+  id: string
+  assetId: string
+  format: 'gif' | 'png'
+  portraitId: string
+  score: number
+  reason: string
+}
+export type RepairCandidate = {
+  id: string
+  originalId: string
+  portraitId: string
+  jobId: string
+  reportId?: string
+  custom?: boolean
+  sourceAnimation?: AnimationDesign | null
+  format: Finding['format']
+  method: 'frame' | 'still' | 'storyboard' | 'material'
+  warnings?: Pick<Finding, 'frame' | 'code' | 'confidence' | 'message'>[]
+  asset: Asset
+  frame?: number
+  message: string
+}
+export type Job = (
+  | { kind: JobParameters['kind']; parameters: JobParameters }
+  | { kind: 'suite'; parameters: SuiteOptions & { kind: 'suite' } }
+) & {
+  id: string
+  findings?: Finding[]
+  identities?: IdentityScore[]
   status: string
   total: number
   progress: number
@@ -118,7 +178,7 @@ export type Job = {
   cancelling?: boolean
   interrupted?: boolean
   resumeOf?: string
-  items: (GenerationTarget & { status: string; error?: string; detail?: string })[]
+  items: (GenerationTarget & { phase?: string; status: string; error?: string; detail?: string })[]
   createdAt: string
   finishedAt?: string
 }
@@ -154,13 +214,15 @@ export type Project = {
   references: Asset[]
   stickers: Record<string, StickerState>
   materials: Record<string, Asset>
+  materialVersions?: Record<string, Asset[]>
   messages: Message[]
   jobs: Job[]
+  repairCandidates?: RepairCandidate[]
   usage: Usage[]
   animationDrafts?: Record<string, AnimationDesign>
   chatting?: boolean
 }
-export type ProjectProgress = { revision: number; chatting: boolean }
+export type ProjectProgress = { revision: number; chatting: boolean; activeJobId?: string }
 export type ProjectSummary = {
   id: string
   name: string
@@ -216,14 +278,24 @@ export type Provider = {
   protocol: string
   extraBody: string
 }
-export type Settings = {
+type ChatProvider = Provider & {
+  structuredOutput: boolean
+  maxTokensField: string
+  anthropicVersion: string
+}
+type ProfileInfo = { profileId: string; profileName: string }
+export type Settings = ProfileInfo & {
+  profiles: ProfileInfo[]
+  pricing: Pricing
   version: { id: string; revision: number }
   canPlan: boolean
   canDraw: boolean
+  canReview: boolean
   hasProxyUrl: boolean
   proxyUrl: string
   timeoutSeconds: number
-  chat: Provider & { structuredOutput: boolean; maxTokensField: string; anthropicVersion: string }
+  chat: ChatProvider
+  vision: ChatProvider
   image: Provider & {
     supportsEdits: boolean
     transparentBackground: boolean
@@ -242,6 +314,7 @@ export type MaterialSpec = {
   wechat: { limit: number; transparent: boolean; required?: boolean; framing?: string }
 }
 export type Estimate = {
+  cost: CostEstimate
   estimateId: string
   termsId: string
   targets: GenerationTarget[]
@@ -275,3 +348,4 @@ export type ExportCheck = {
 export type ExportProfile = 'archive' | 'wechat-static' | 'wechat-animated'
 export type WechatProfile = Exclude<ExportProfile, 'archive'>
 import type { CaptionPreferences } from '../shared/sticker-download.mjs'
+import type { CostEstimate, Pricing } from '../shared/model-cost.mjs'

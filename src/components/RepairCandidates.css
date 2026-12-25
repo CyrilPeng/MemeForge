@@ -1,0 +1,136 @@
+.repair-candidates {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--soft-surface);
+  border-radius: 14px;
+  padding: 16px;
+  margin-bottom: 18px;
+  overflow-wrap: anywhere;
+}
+.repair-candidates header,
+.repair-candidates > .button-row,
+.candidate-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.candidate-images {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.candidate-images figure {
+  margin: 0;
+  text-align: center;
+  font-size: 13px;
+}
+.candidate-images img,
+.candidate-images figure > span {
+  object-fit: contain;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: clamp(122px, 30vw, 240px);
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+.candidate-images figcaption {
+  margin-top: 5px;
+}
+.candidate-controls {
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+.candidate-controls span {
+  min-width: 86px;
+  text-align: center;
+}
+.candidate-warning,
+.repair-candidates [role='alert'] {
+  color: var(--error);
+  font-size: 13px;
+}
+.candidate-notice,
+.repair-candidates [role='status'] {
+  color: var(--primary-hover);
+  padding: 8px 0;
+}
+.suite-budget select {
+  min-width: 112px;
+}
+.frame-regions {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+}
+.frame-region-source {
+  width: min(100%, 360px);
+  aspect-ratio: 1;
+  justify-self: center;
+  position: relative;
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.frame-region-source img {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+}
+.frame-region-source span {
+  position: absolute;
+  outline: 2px dashed white;
+  box-shadow: 0 0 0 3px #233934;
+  pointer-events: none;
+}
+.frame-region-source .active {
+  outline: 2px solid var(--primary);
+  box-shadow: 0 0 0 3px white;
+  z-index: 1;
+}
+.frame-regions .button-row {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.frame-regions .button[aria-pressed='true'] {
+  background: var(--primary-light);
+  border-color: var(--primary);
+}
+.frame-regions .crop-fields {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0 auto;
+  width: min(100%, 360px);
+}
+.frame-regions .field {
+  margin: 0;
+}
+.frame-regions .field input {
+  padding-inline: 6px;
+}
+@media (max-width: 720px) {
+  .repair-candidates {
+    font-size: 13px;
+    padding: 12px;
+  }
+  .repair-candidates button {
+    min-height: 44px;
+  }
+  .repair-candidates .icon-button {
+    width: 40px;
+  }
+  .candidate-images {
+    gap: 8px;
+  }
+  .candidate-controls {
+    gap: 4px;
+  }
+  .candidate-controls .text-button {
+    font-size: 12px;
+  }
+}

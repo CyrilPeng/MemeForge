@@ -1,0 +1,76 @@
+.identity-scores {
+  margin-top: 12px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--soft-surface);
+  overflow-wrap: anywhere;
+}
+
+.identity-scores summary,
+.identity-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+}
+
+.identity-scores summary {
+  min-height: 44px;
+  padding-block: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.identity-scores summary::-webkit-details-marker {
+  display: none;
+}
+
+.identity-scores summary svg {
+  margin-left: auto;
+}
+
+.identity-scores[open] summary svg {
+  transform: rotate(180deg);
+}
+
+.identity-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid var(--border-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.identity-row > .button {
+  grid-area: 1 / 2 / 3;
+}
+
+.identity-row > p {
+  grid-column: 1;
+}
+
+.identity-score {
+  color: var(--primary-hover);
+}
+
+.identity-low {
+  color: var(--error);
+}
+
+.identity-scores > .button {
+  margin-bottom: 12px;
+}
+
+@media (max-width: 600px) {
+  .identity-row {
+    display: flex;
+    align-items: start;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .identity-row .text-button {
+    min-height: 44px;
+  }
+}

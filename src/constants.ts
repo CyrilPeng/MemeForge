@@ -48,13 +48,17 @@ export const JOB_NAMES: Record<string, string> = {
   materials: '上架物料',
 }
 export function jobName(job: Job) {
+  if (job.kind === 'suite') return job.estimatedMode || '整套创作'
   if (job.parameters.materialMode === 'wechat' && job.kind === 'materials') return '微信专辑物料'
   return job.items.some((item) => item.kind === 'materials')
     ? '静态表情与微信物料'
     : JOB_NAMES[job.kind]
 }
 
-export function retryJobParameters(job: Job, items: Job['items']): JobParameters {
+export function retryJobParameters(
+  job: Exclude<Job, { kind: 'suite' }>,
+  items: Job['items'],
+): JobParameters {
   if (job.kind === 'stickers') {
     const ids = items.filter((item) => item.kind !== 'materials').map(({ id }) => id)
     const wechatMaterialIds = items.filter((item) => item.kind === 'materials').map(({ id }) => id)

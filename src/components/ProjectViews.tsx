@@ -37,6 +37,7 @@ export function PortraitPanel({
   background,
   onGenerate,
   onLock,
+  onSaveCharacter,
   onEdit,
 }: {
   project: Project
@@ -44,6 +45,7 @@ export function PortraitPanel({
   background: string
   onGenerate: () => void
   onLock: (id: string, locked: boolean) => void
+  onSaveCharacter: () => void
   onEdit: () => void
 }) {
   const [previewId, setPreviewId] = useState<string>()
@@ -111,6 +113,12 @@ export function PortraitPanel({
           </button>
           {portrait && (
             <div className="button-stack">
+              {adopted && (
+                <button className="button primary" disabled={busy} onClick={onSaveCharacter}>
+                  <FolderHeart aria-hidden="true" size={16} />
+                  存为角色
+                </button>
+              )}
               <button
                 className={`button ${adopted ? 'secondary' : 'primary'}`}
                 disabled={busy}
@@ -750,11 +758,13 @@ export function ActivityView({
   busy,
   onRetry,
   onResume,
+  onSuite,
 }: {
   project: Project
   busy: boolean
   onRetry: (parameters: JobParameters) => void
   onResume: (job: Job) => void
+  onSuite: (job: Job) => void
 }) {
   const imageCalls = project.usage.filter(
     (item) => item.kind === 'image' || item.kind === 'gif',
@@ -825,7 +835,17 @@ export function ActivityView({
                 </span>
               </summary>
               <div className="job-record-items">
-                {job.interrupted &&
+                {job.kind === 'suite' && (
+                  <button
+                    className="button small secondary"
+                    disabled={busy}
+                    onClick={() => onSuite(job)}
+                  >
+                    查看整套任务
+                  </button>
+                )}
+                {job.kind !== 'suite' &&
+                  job.interrupted &&
                   job.items.some(({ status }) => status !== 'completed') &&
                   !project.jobs.some(({ resumeOf }) => resumeOf === job.id) && (
                     <div>
@@ -841,12 +861,16 @@ export function ActivityView({
                     </div>
                   )}
                 {job.items.map((item) => (
-                  <div key={item.id}>
+                  <div key={[item.phase, item.id].join('-')}>
                     <span>
                       {item.label}
-                      <small>{item.error || item.detail || JOB_STATES[item.status]}</small>
+                      <small>
+                        {item.error ||
+                          (item.status === 'running' && item.detail) ||
+                          JOB_STATES[item.status]}
+                      </small>
                     </span>
-                    {item.status === 'failed' && (
+                    {job.kind !== 'suite' && item.status === 'failed' && (
                       <button
                         className="button small secondary"
                         disabled={busy}

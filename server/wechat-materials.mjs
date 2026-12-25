@@ -40,7 +40,7 @@ export function wechatMaterialPrompt(plan, spec, note, reference) {
         ? `Use the first reference for identity and pose. The second reference is from “${reference.label}” and supplies the palette and drawing texture. Leave out its scenery, objects, decorations, and motion symbols.`
         : `Use the first reference for character identity. Use the second reference, the completed sticker “${reference.label}”, for this album’s palette, recognizable details and expression. Adapt the pose and crop to the requested format.`),
     compact &&
-      'Make the album theme visible through one feature worn by the character. Keep all other pixels transparent outside the single character silhouette.',
+      'Identify the activity or season in the album introduction and sticker labels. Make that specific theme visible through one feature worn by the character and a matching facial expression. Choose the feature from that activity or season, independently of the character name. Keep all other pixels transparent outside the single character silhouette.',
     appreciation &&
       'Match the completed sticker reference in character proportions, outline, surface texture and palette. Keep every prop and detail within the existing sticker theme. Use only the established character and relevant seasonal motifs. Omit unrelated mascots, logos, coins, currency, payment imagery, QR codes, menus and web or app overlays.',
     note && `Additional direction: ${note}`,

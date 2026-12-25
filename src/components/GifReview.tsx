@@ -1,55 +1,133 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Check, ImagePlus, Play, Save, Square, WandSparkles } from 'lucide-react'
 import { api, readImageFile } from '../api'
 import type { GifEdit } from '../types'
+import GifFrameRedraw, { type FrameReplacement, type RedrawTarget } from './GifFrameRedraw'
+import GifPlayback from './GifPlayback'
+import './GifReview.css'
 
 type FrameReview = { frames: number; delays: number[]; repeated: number[] }
+type FrameEdit = { duration: number; speed: number }
+
+function roundedDelay(duration: number) {
+  return Math.min(10000, Math.max(10, Math.round(duration / 10) * 10))
+}
 
 export default function GifReview({
   url,
+  initialFrame,
   disabled,
   onSave,
+  redraw,
+  onBusy,
 }: {
   url: string
+  initialFrame?: number
   disabled?: boolean
   onSave?: (edit: GifEdit) => Promise<void>
+  redraw?: RedrawTarget
+  onBusy?: (active: boolean) => void
 }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(Boolean(initialFrame))
   const [review, setReview] = useState<FrameReview>()
-  const [frame, setFrame] = useState(1)
+  const [frame, setFrame] = useState(initialFrame ?? 1)
   const [error, setError] = useState('')
   const [editError, setEditError] = useState('')
   const [saving, setSaving] = useState(false)
   const [reading, setReading] = useState(false)
-  const [delays, setDelays] = useState<number[]>()
-  const [replacement, setReplacement] = useState<GifEdit['replacement']>()
+  const [speed, setSpeed] = useState(1)
+  const [edits, setEdits] = useState<Record<number, FrameEdit>>({})
+  const [playing, setPlaying] = useState(false)
+  const [playbackError, setPlaybackError] = useState('')
+  const [replacement, setReplacement] = useState<FrameReplacement>()
+  const [useAI, setUseAI] = useState(Boolean(initialFrame && redraw))
+  const [redrawing, setRedrawing] = useState(false)
+  const timeline = useRef<HTMLDivElement>(null)
+  const working = saving || reading || redrawing
   const endpoint = url.split('?')[0] + '/frames'
   useEffect(() => {
     if (!open || review) return
     const controller = new AbortController()
     setError('')
     void api<FrameReview>(endpoint.slice('/api'.length), { signal: controller.signal })
-      .then(setReview)
+      .then((result) => {
+        if (controller.signal.aborted) return
+        setFrame((number) => (number >= 1 && number <= result.frames ? number : 1))
+        setReview(result)
+      })
       .catch((failure) => {
         if (!controller.signal.aborted) setError((failure as Error).message)
       })
     return () => controller.abort()
   }, [open, review, endpoint])
-  const originalDelays =
-    review && Array.from({ length: review.frames }, (_, index) => review.delays[index] || 150)
-  const timing = delays ?? originalDelays
-  const timingChanged = delays?.some((delay, index) => delay !== originalDelays?.[index])
+  useEffect(() => {
+    if (initialFrame && review) timeline.current?.scrollIntoView({ block: 'start' })
+  }, [initialFrame, review])
+  useEffect(() => {
+    const strip = timeline.current
+    const selected = strip?.children[frame - 1] as HTMLElement | undefined
+    if (!strip || !selected) return
+    const left = selected.offsetLeft - strip.scrollLeft
+    if (left < 0 || left + selected.offsetWidth > strip.clientWidth)
+      strip.scrollLeft = selected.offsetLeft - (strip.clientWidth - selected.offsetWidth) / 2
+  }, [frame, review, open])
+  const editable = Boolean(onSave && review && review.frames >= 2 && review.frames <= 60)
+  const originalDelays = useMemo(
+    () =>
+      review &&
+      Array.from({ length: review.frames }, (_, index) => {
+        const duration = review.delays[index] ?? 150
+        if (!editable) return duration
+        return duration === 0 ? 100 : roundedDelay(duration)
+      }),
+    [review, editable],
+  )
+  // A manual value belongs to the speed at which it was entered. Never rescale rounded results.
+  const timing = useMemo(
+    () =>
+      originalDelays?.map((duration, index) => {
+        const edit = edits[index]
+        if (!edit && speed === 1) return duration
+        if (edit?.speed === speed) return edit.duration
+        const base = edit ? edit.duration * edit.speed : duration
+        return roundedDelay(base / speed)
+      }),
+    [originalDelays, edits, speed],
+  )
+  const timingChanged = timing?.some((delay, index) => delay !== originalDelays?.[index])
   const validTiming = timing?.every(
     (delay) => Number.isInteger(delay / 10) && delay >= 10 && delay <= 10000,
   )
+  const canPlay = validTiming && !working
+  useEffect(() => {
+    if (!open || !canPlay) setPlaying(false)
+  }, [open, canPlay])
+  const failPlayback = useCallback((message: string) => {
+    setPlaying(false)
+    setPlaybackError(message)
+  }, [])
+  const previous = frame === 1 ? (review?.frames ?? 1) : frame - 1
+  const next = frame === review?.frames ? 1 : frame + 1
+  const original = (number: number) => endpoint + '?frame=' + number
+  const preview = (number: number) =>
+    replacement?.frame === number ? replacement.dataUrl : original(number)
+
+  function selectFrame(number: number) {
+    setPlaying(false)
+    setFrame(number)
+  }
+
   async function save() {
     setSaving(true)
+    onBusy?.(true)
     setEditError('')
     try {
-      await onSave?.({ delays: timingChanged ? delays : undefined, replacement })
+      await onSave?.({ delays: timingChanged ? timing : undefined, replacement })
     } catch (failure) {
       setEditError((failure as Error).message)
     } finally {
       setSaving(false)
+      onBusy?.(false)
     }
   }
 
@@ -68,67 +146,178 @@ export default function GifReview({
   return (
     <details
       className="animation-design gif-review"
+      open={open}
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary>{onSave ? '逐帧检查与编辑' : '逐帧检查'}</summary>
-      {open &&
+      {(open || review) &&
         (error ? (
           <p className="error-box" role="alert">
             {error}
           </p>
-        ) : review ? (
+        ) : review && timing ? (
           <>
             {review.repeated.length > 0 && (
               <p className="field-note" role="status">
                 第 {review.repeated.join('、')} 帧与前一帧近似重复。
               </p>
             )}
-            <label className="field">
-              查看帧
-              <select value={frame} onChange={(event) => setFrame(Number(event.target.value))}>
-                {Array.from({ length: review.frames }, (_, index) => (
+            <div className="gif-timeline" role="group" aria-label="帧时间轴" ref={timeline}>
+              {timing.map((delay, index) => {
+                const number = index + 1
+                return (
+                  <button
+                    key={number}
+                    type="button"
+                    aria-label={`第 ${number} 帧，${Number.isFinite(delay) ? delay + ' 毫秒' : '待设置时长'}`}
+                    aria-pressed={number === frame}
+                    tabIndex={number === frame ? 0 : -1}
+                    disabled={working}
+                    onClick={() => selectFrame(number)}
+                    onKeyDown={(event) => {
+                      const keys: Record<string, number> = {
+                        ArrowLeft: previous,
+                        ArrowRight: next,
+                        Home: 1,
+                        End: review.frames,
+                      }
+                      const target = keys[event.key]
+                      if (!target) return
+                      event.preventDefault()
+                      selectFrame(target)
+                      const button = timeline.current?.children[target - 1] as HTMLButtonElement
+                      button.focus({ preventScroll: true })
+                    }}
+                  >
+                    <img src={preview(number)} alt="" width={54} height={54} loading="lazy" />
+                    <strong>
+                      {number}
+                      {replacement?.frame === number && ' *'}
+                    </strong>
+                    <span>{Number.isFinite(delay) ? delay + 'ms' : '待填'}</span>
+                  </button>
+                )
+              })}
+            </div>
+            <label className="field gif-frame-select">
+              <span className="sr-only">查看帧</span>
+              <select
+                disabled={working}
+                value={frame}
+                onChange={(event) => selectFrame(Number(event.target.value))}
+              >
+                {timing.map((delay, index) => (
                   <option key={index} value={index + 1}>
-                    第 {index + 1} 帧
-                    {review.delays[index] ? ' · ' + review.delays[index] + ' 毫秒' : ''}
+                    第 {index + 1} / {review.frames} 帧
+                    {Number.isFinite(delay) && ' · ' + delay + ' 毫秒'}
                   </option>
                 ))}
               </select>
             </label>
-            <div className="gif-review-frames">
-              <figure>
-                <img
-                  className="checkerboard"
-                  src={
-                    replacement?.frame === frame
-                      ? replacement.dataUrl
-                      : endpoint + '?frame=' + frame
-                  }
-                  alt={'第 ' + frame + ' 帧'}
-                  width={140}
-                  height={140}
-                />
-                <figcaption>
-                  {frame === 1 ? '首帧' : '第 ' + frame + ' 帧'}
-                  {replacement?.frame === frame && ' · 待替换'}
-                </figcaption>
-              </figure>
-              <figure>
-                <img
-                  className="checkerboard"
-                  src={endpoint + '?frame=' + review.frames}
-                  alt="尾帧"
-                  width={140}
-                  height={140}
-                />
-                <figcaption>尾帧</figcaption>
-              </figure>
-            </div>
-            {onSave && review.frames >= 2 && review.frames <= 60 && timing && (
+            {editable && (
+              <>
+                <div className="gif-playback-bar">
+                  <button
+                    type="button"
+                    className="button small secondary"
+                    disabled={!canPlay}
+                    onClick={() => {
+                      setPlaybackError('')
+                      setPlaying(!playing)
+                    }}
+                  >
+                    {playing ? (
+                      <Square size={14} aria-hidden="true" />
+                    ) : (
+                      <Play size={15} aria-hidden="true" />
+                    )}
+                    {playing ? '停止预览' : '播放预览'}
+                  </button>
+                  <span role="status">
+                    {validTiming
+                      ? '一轮 ' +
+                        (timing.reduce((sum, delay) => sum + delay, 0) / 1000).toFixed(2) +
+                        ' 秒'
+                      : '请检查时长'}
+                  </span>
+                  {Object.keys(edits).length > 0 && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={disabled || working}
+                      onClick={() => {
+                        setSpeed(1)
+                        setEdits({})
+                      }}
+                    >
+                      重置时长
+                    </button>
+                  )}
+                </div>
+                <div className="segmented gif-speed" role="group" aria-label="整张动图速度">
+                  {[0.5, 0.75, 1, 1.25, 1.5].map((rate) => (
+                    <button
+                      key={rate}
+                      type="button"
+                      disabled={disabled || working || !validTiming}
+                      aria-pressed={speed === rate}
+                      className={speed === rate ? 'active' : ''}
+                      onClick={() => setSpeed(rate)}
+                    >
+                      {rate === 1 ? '原速' : rate + '×'}
+                    </button>
+                  ))}
+                </div>
+                {review.delays.some((duration) => duration === 0 || duration > 10000) && (
+                  <p className="field-note">
+                    原图中 0 毫秒的帧按 100 毫秒预览，超过 10000 毫秒的按 10000
+                    毫秒预览。调整时长后按预览值保存。
+                  </p>
+                )}
+                {playbackError && (
+                  <p className="error-box" role="alert">
+                    {playbackError}
+                  </p>
+                )}
+              </>
+            )}
+            {open && playing && canPlay ? (
+              <GifPlayback
+                timeline={timeline}
+                timing={timing}
+                replacement={replacement}
+                onError={failPlayback}
+              />
+            ) : (
+              <div className="gif-review-frames gif-neighbors">
+                {[previous, frame, next].map((number, index) => (
+                  <button
+                    key={index}
+                    type="button"
+                    disabled={working}
+                    aria-current={index === 1 ? 'step' : undefined}
+                    onClick={() => setFrame(number)}
+                  >
+                    <img
+                      className="checkerboard"
+                      src={preview(number)}
+                      alt=""
+                      width={160}
+                      height={160}
+                    />
+                    {['上一帧', '当前帧', '下一帧'][index]} · {number}
+                    {replacement?.frame === number && ' *'}
+                  </button>
+                ))}
+              </div>
+            )}
+            {editable && (
               <fieldset className="gif-frame-editor" disabled={disabled || saving || reading}>
                 <legend>编辑第 {frame} 帧</legend>
                 <label className="field">
                   时长（毫秒）
                   <input
+                    disabled={redrawing}
                     type="number"
                     min={10}
                     max={10000}
@@ -136,36 +325,104 @@ export default function GifReview({
                     value={Number.isNaN(timing[frame - 1]) ? '' : timing[frame - 1]}
                     onChange={(event) => {
                       const duration = event.currentTarget.valueAsNumber
-                      setDelays(
-                        timing.map((value, index) => (index === frame - 1 ? duration : value)),
-                      )
+                      setEdits({ ...edits, [frame - 1]: { duration, speed } })
                     }}
                   />
                 </label>
-                <label className="field">
-                  用图片替换这一帧
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={(event) => {
-                      const file = event.currentTarget.files?.[0]
-                      event.currentTarget.value = ''
-                      if (file) void chooseReplacement(file, frame)
-                    }}
-                  />
-                </label>
-                {replacement && (
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={() => setReplacement(undefined)}
-                  >
-                    取消替换第 {replacement.frame} 帧
-                  </button>
+                {redraw && !replacement && (
+                  <div className="segmented" role="group" aria-label="替换方式">
+                    <button
+                      type="button"
+                      className={!useAI ? 'active' : ''}
+                      aria-pressed={!useAI}
+                      disabled={working}
+                      onClick={() => setUseAI(false)}
+                    >
+                      <ImagePlus aria-hidden="true" size={15} />
+                      本地图片
+                    </button>
+                    <button
+                      type="button"
+                      className={useAI ? 'active' : ''}
+                      aria-pressed={useAI}
+                      disabled={working}
+                      onClick={() => setUseAI(true)}
+                    >
+                      <WandSparkles aria-hidden="true" size={15} />
+                      AI 单帧重绘
+                    </button>
+                  </div>
                 )}
-                <p className="field-note">
-                  时长以 10 毫秒为单位，替换时可用同尺寸的透明 PNG 保留构图。
-                </p>
+                {redraw && useAI && (
+                  <div hidden={Boolean(replacement)}>
+                    <GifFrameRedraw
+                      key={frame}
+                      target={redraw}
+                      frame={frame}
+                      onPreview={(result) => {
+                        setEditError('')
+                        setReplacement(result)
+                      }}
+                      onBusy={(active) => {
+                        setRedrawing(active)
+                        onBusy?.(active)
+                      }}
+                    />
+                  </div>
+                )}
+                {!useAI && !replacement && (
+                  <label className="field">
+                    用图片替换这一帧
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={(event) => {
+                        const file = event.currentTarget.files?.[0]
+                        event.currentTarget.value = ''
+                        if (file) void chooseReplacement(file, frame)
+                      }}
+                    />
+                  </label>
+                )}
+                {replacement && (
+                  <>
+                    <div className="gif-review-frames gif-comparison" role="status">
+                      <figure>
+                        <img
+                          className="checkerboard"
+                          src={original(replacement.frame)}
+                          alt=""
+                          width={180}
+                          height={180}
+                        />
+                        <figcaption>第 {replacement.frame} 帧 · 原图</figcaption>
+                      </figure>
+                      <figure>
+                        <img
+                          className="checkerboard"
+                          src={replacement.dataUrl}
+                          alt=""
+                          width={180}
+                          height={180}
+                        />
+                        <figcaption>
+                          第 {replacement.frame} 帧 · {replacement.redraw ? '重绘预览' : '替换预览'}
+                        </figcaption>
+                      </figure>
+                    </div>
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => {
+                        setPlaying(false)
+                        setPlaybackError('')
+                        setReplacement(undefined)
+                      }}
+                    >
+                      取消替换第 {replacement.frame} 帧
+                    </button>
+                  </>
+                )}
                 {timingChanged && !validTiming && (
                   <p className="error-box" role="alert">
                     请检查每帧时长，填写 10–10000 毫秒内的 10 的倍数。
@@ -176,16 +433,25 @@ export default function GifReview({
                     {editError}
                   </p>
                 )}
-                <button
-                  type="button"
-                  className="button small primary"
-                  disabled={
-                    (!timingChanged && !replacement) || Boolean(timingChanged && !validTiming)
-                  }
-                  onClick={() => void save()}
-                >
-                  {saving ? '正在合成…' : '保存为新 GIF 版本'}
-                </button>
+                {(timingChanged || replacement) && (
+                  <button
+                    type="button"
+                    className="button small primary"
+                    disabled={redrawing || Boolean(timingChanged && !validTiming)}
+                    onClick={() => void save()}
+                  >
+                    {replacement?.redraw ? (
+                      <Check size={15} aria-hidden="true" />
+                    ) : (
+                      <Save size={15} aria-hidden="true" />
+                    )}
+                    {saving
+                      ? '正在合成…'
+                      : replacement?.redraw
+                        ? '采用第 ' + replacement.frame + ' 帧并保存新版本'
+                        : '保存为新 GIF 版本'}
+                  </button>
+                )}
               </fieldset>
             )}
           </>

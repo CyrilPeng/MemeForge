@@ -1,0 +1,78 @@
+.model-profiles {
+  margin-bottom: 18px;
+}
+
+.model-profiles-row,
+.model-price-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.model-profiles-row .field {
+  margin-bottom: 0;
+}
+
+.model-profiles-row .button {
+  min-height: 40px;
+}
+
+.model-profiles-row button[aria-label] {
+  width: 40px;
+  padding: 0;
+}
+
+.model-profile-edit {
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: 8px;
+  background: var(--primary-light);
+}
+
+.model-profile-edit .field-note,
+.vision-settings .field-note,
+.model-pricing .field-note {
+  margin-top: 0;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.model-price-fields {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.vision-settings .provider-grid > div {
+  min-width: 0;
+}
+
+.vision-settings .provider-actions {
+  margin-bottom: 16px;
+}
+
+@media (max-width: 720px) {
+  .model-price-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .model-profiles-row {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  .model-profiles-row .field {
+    grid-column: 1 / -1;
+  }
+
+  .model-profiles .button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+@media (max-width: 390px) {
+  .model-price-fields {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}

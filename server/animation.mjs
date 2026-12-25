@@ -47,7 +47,21 @@ export async function planStickerAnimation({
   }
 }
 
-function storyboardDelays({ frames, duration, delay }) {
+// A pace hint belongs to the performance, not the identity of the artwork.
+// Older and handwritten storyboards still work without a planning request.
+export function suiteDuration(sticker, duration) {
+  if (duration) return duration
+  const { animation, label } = sticker
+  const pace = animation?.pace
+  if (pace) return { brisk: 800, normal: 1000, gentle: 1400, slow: 1800 }[pace] ?? 1000
+  const action = [label, animation?.action, animation?.peak].join(' ')
+  if (/晚安|入睡|熟睡|睡着|呼吸|打盹|打呼|沉睡|breath|asleep/i.test(action)) return 1800
+  if (/冲刺|飞奔|狂奔|奔跑|赶路|连拍|快速|打颤|发抖|sprint|running/i.test(action)) return 800
+  if (/轻抚|慢慢递|缓缓|温柔|拥抱|捧杯|轻轻递|安慰|gentl|slowly/i.test(action)) return 1400
+  return 1000
+}
+
+export function storyboardDelays({ frames, duration, delay }) {
   if (!duration && frames === 4)
     return [Math.round(delay * 1.7), delay, Math.round(delay * 1.35), delay]
 
@@ -66,6 +80,7 @@ function storyboardDelays({ frames, duration, delay }) {
 
 export async function renderStickerGif({
   source,
+  inset = false,
   options,
   settings,
   signal,
@@ -78,6 +93,7 @@ export async function renderStickerGif({
   onUsage,
   onFrame,
   onStage,
+  timing,
 }) {
   const beats = animation && [animation.start, animation.action, animation.peak, animation.loop]
   if (options.gifMode === 'storyboard') {
@@ -104,8 +120,14 @@ export async function renderStickerGif({
     const storyboardPrompt = [
       `Draw one animation keyframe sheet for ONE chat sticker. Exactly ${columns} equal columns and ${rows} equal rows cover the whole canvas edge to edge, with exactly ${count} panels in left-to-right, top-to-bottom order. Keep each full drawing within the middle 76% of its cell; clean pure white or transparent throughout the sheet. No cell borders, text, glyphs or labels.`,
       'Match the character and material style of the first reference. Follow the timing below for the pose even if the reference shows a different phase of the movement. Lock the camera, the apparent size, and the positions of stationary parts. Draw the actual facial, limb, or prop change in each keyframe. Keep hands, prop ownership, colors and outlines consistent. Make neighboring poses continuous, including the transition back to the first pose. Give each frame a distinct pose or expression, and show the intermediate poses rather than duplicating a frame.',
+      'The main action must be legible even at thumbnail size without speed lines. Keep both eyes in sync unless the action explicitly calls for a wink. For a blink, show a single continuous close and reopen, never alternating open and shut between adjacent frames. Small movements should visibly deform the moving part while its support stays anchored.',
       `Character and resting composition: ${prompt}`,
       ...timeline,
+      ...(inset
+        ? [
+            'Reframe each drawing to fix a previously clipped panel. Fit the entire pose and all props inside the central 60% of each cell, even if the reference crops a detail. Show incoming objects and handing paws as small, complete shapes floating beside the character. Keep a continuous empty margin around each panel.',
+          ]
+        : []),
     ].join('\n')
     const reference =
       caption && textMode === 'caption'
@@ -126,7 +148,9 @@ export async function renderStickerGif({
       columns,
     })
     return {
-      buffer: await encodeGif(frames, storyboardDelays(options)),
+      buffer: await encodeGif(frames, timing?.delays ?? storyboardDelays(options), {
+        loop: timing?.loop,
+      }),
       frames: frames.length,
       storyboard,
     }

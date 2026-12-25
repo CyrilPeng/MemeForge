@@ -26,24 +26,40 @@ const extraBody = z
     }
   }, '附加参数必须是 JSON 对象')
 
-export const settingsSchema = z.object({
-  proxyUrl: z.union([z.literal(''), httpUrl]).default(''),
-  timeoutSeconds: z.number().int().min(15).max(600).default(240),
-  chat: z.object({
-    baseUrl: z.union([z.literal(''), httpUrl]),
-    apiKey: z.string().max(4000).default(''),
-    model: z.string().trim().max(200),
-    protocol: z.enum(['chat-completions', 'responses', 'anthropic']).default('chat-completions'),
-    anthropicVersion: z
-      .string()
-      .regex(/^\d{4}-\d{2}-\d{2}$/)
-      .default('2026-10-21'),
-    structuredOutput: z.boolean().default(true),
-    maxTokensField: z
-      .enum(['max_tokens', 'max_completion_tokens'])
-      .default('max_completion_tokens'),
-    extraBody,
-  }),
+const chatProvider = z.object({
+  baseUrl: z.union([z.literal(''), httpUrl]),
+  apiKey: z.string().max(4000).default(''),
+  model: z.string().trim().max(200),
+  protocol: z.enum(['chat-completions', 'responses', 'anthropic']).default('chat-completions'),
+  anthropicVersion: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .default('2026-10-21'),
+  structuredOutput: z.boolean().default(true),
+  maxTokensField: z.enum(['max_tokens', 'max_completion_tokens']).default('max_completion_tokens'),
+  extraBody,
+})
+
+const unitPrice = z
+  .number()
+  .min(0)
+  .max(1_000_000)
+  .refine((value) => value === Number(value.toFixed(6)), '单价最多保留 6 位小数。')
+  .nullable()
+  .default(null)
+const modelProfile = z.object({
+  profileId: z.union([z.literal('default'), z.uuid()]).default('default'),
+  profileName: z.string().trim().min(1, '请填写配置名称。').max(40).default('默认配置'),
+  pricing: z
+    .object({
+      currency: z.enum(['CNY', 'USD']).default('CNY'),
+      chat: unitPrice,
+      image: unitPrice,
+      vision: unitPrice,
+    })
+    .prefault({}),
+  chat: chatProvider,
+  vision: chatProvider.prefault({ baseUrl: '', model: '' }),
   image: z.object({
     baseUrl: httpUrl,
     apiKey: z.string().max(4000).default(''),
@@ -60,6 +76,18 @@ export const settingsSchema = z.object({
     .object({ endpoint: z.union([z.literal(''), httpUrl]).default('') })
     .default({ endpoint: '' }),
 })
+
+// Keep the active profile at the original paths for existing installations and callers.
+export const settingsSchema = modelProfile
+  .extend({
+    proxyUrl: z.union([z.literal(''), httpUrl]).default(''),
+    timeoutSeconds: z.number().int().min(15).max(600).default(240),
+    profiles: z.array(modelProfile).default([]),
+  })
+  .refine(
+    ({ profileName, profiles }) => !profiles.some((entry) => entry.profileName === profileName),
+    '已有同名配置，请换一个名称。',
+  )
 
 export function initialSettings(env = process.env) {
   const chatProtocol = env.CHAT_PROTOCOL || 'chat-completions'
@@ -119,8 +147,12 @@ export const animationSchema = z
     action: animationBeat,
     peak: animationBeat,
     loop: animationBeat,
+    pace: z.enum(['brisk', 'normal', 'gentle', 'slow']).optional().catch(undefined),
   })
-  .refine((animation) => new Set(Object.values(animation)).size === 4, '四格分镜应描述不同动作。')
+  .refine(
+    ({ start, action, peak, loop }) => new Set([start, action, peak, loop]).size === 4,
+    '四格分镜应描述不同动作。',
+  )
 const stickerPlanSchema = z.object({
   id: z.string().regex(/^\d{2}$/),
   label: labelSchema,
@@ -254,12 +286,20 @@ export function validationMessage(error) {
 }
 
 export function publicSettings(settings) {
+  const { profiles, proxyUrl, ...active } = settings
   const result = {
-    ...structuredClone(settings),
+    ...structuredClone(active),
+    profiles: [active, ...profiles].map(({ profileId, profileName }) => ({
+      profileId,
+      profileName,
+    })),
+    proxyUrl: '',
+    hasProxyUrl: Boolean(proxyUrl),
     canPlan: supportsPlanning(settings),
     canDraw: supportsDrawing(settings),
+    canReview: supportsVision(settings),
   }
-  for (const kind of ['chat', 'image']) {
+  for (const kind of ['chat', 'image', 'vision']) {
     result[kind].hasApiKey = Boolean(result[kind].apiKey)
     delete result[kind].apiKey
   }
@@ -267,7 +307,14 @@ export function publicSettings(settings) {
 }
 
 export function supportsPlanning(settings) {
-  const { baseUrl, model, apiKey } = settings.chat
+  return supportsChatProvider(settings.chat)
+}
+
+export function supportsVision(settings) {
+  return supportsChatProvider(settings.vision)
+}
+
+function supportsChatProvider({ baseUrl, model, apiKey }) {
   return Boolean(baseUrl && model && (apiKey.trim() || isLoopbackUrl(baseUrl)))
 }
 

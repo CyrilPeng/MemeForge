@@ -5,7 +5,8 @@ import path from 'node:path'
 import test from 'node:test'
 import sharp from 'sharp'
 import { createApp } from '../server/index.mjs'
-import { fixture, listen } from './helpers.mjs'
+import { fixture, json, listen, readBody } from './helpers.mjs'
+import { storyboardSheet } from './sticker-fixtures.mjs'
 
 const password = 'webdav-test-password'
 const user = 'sync-test'
@@ -264,6 +265,71 @@ test('WebDAV 双向增量同步保留工程与本机配置，识别冲突并同�
   putCount = matching(dav, 'PUT', assetPath).length
   getCount = matching(dav, 'GET', assetPath).length
   assert.ok(putCount > 0 && getCount > 0)
+})
+
+test('WebDAV 候选可跨设备比较、采用和放弃，同一问题的忽略生效且不依赖任务历史', async (t) => {
+  const [dav, desk, phone] = await Promise.all([
+    davFixture(t),
+    fixture(t, { seed: true }),
+    fixture(t),
+  ])
+  const [upload, download] = await Promise.all([dav.save(desk, '甲'), dav.save(phone, '乙')])
+  const source = desk.store.listProjects()[0]
+  const original = source.stickers['08'].gif
+  const route = '/projects/' + source.id
+  const sheet = await storyboardSheet(8)
+  let calls = 0
+  const baseUrl = await listen(t, async (req, res) => {
+    await readBody(req)
+    calls++
+    json(res, { data: [{ b64_json: sheet.toString('base64') }] })
+  })
+  await desk.request('/settings', 'PUT', { image: { baseUrl } })
+  async function inspect() {
+    const body = { mode: 'review', repairBudget: 2, limit: 2 }
+    const { estimateId } = await desk.request(route + '/suite/estimate', 'POST', body)
+    const { job } = await desk.request(route + '/suite', 'POST', { ...body, estimateId }, 202)
+    return desk.waitJob(source.id, job.id)
+  }
+  const initial = await inspect()
+  assert.equal(initial.job.status, 'completed')
+  assert.equal(calls, 2)
+  assert.equal((await upload(source.id)).status, 'uploaded')
+  assert.equal((await download(source.id)).status, 'downloaded')
+  const remote = await phone.request(route)
+  assert.deepEqual(remote.jobs, [])
+  assert.equal(remote.repairCandidates.length, 2)
+  const [keep, accept] = remote.repairCandidates.sort((a, b) => b.id.localeCompare(a.id))
+  assert.equal(keep.id, '08')
+  for (const asset of [keep.asset, accept.asset, accept.asset.storyboard]) {
+    const response = await fetch(phone.base + asset.url)
+    assert.equal(response.status, 200)
+    assert.ok(
+      Buffer.from(await response.arrayBuffer()).equals(
+        await desk.store.readAsset(source.id, asset),
+      ),
+    )
+  }
+  for (const [candidate, action] of [
+    [keep, 'discard'],
+    [accept, 'accept'],
+  ])
+    await phone.request(route + '/repair-candidates/' + candidate.asset.id, 'PUT', {
+      originalId: candidate.originalId,
+      action,
+      revision: (await phone.request(route)).revision,
+    })
+  assert.equal((await download(source.id)).status, 'uploaded')
+  assert.equal((await upload(source.id)).status, 'downloaded')
+  const received = await desk.request(route)
+  assert.equal(received.stickers['08'].gif.id, original.id)
+  assert.equal(received.stickers[accept.id].gif.id, accept.asset.id)
+  assert.deepEqual(received.repairCandidates, [])
+  assert.ok(received.jobs[0].findings.find((f) => f.assetId === original.id).ignored)
+  const next = await inspect()
+  assert.ok(next.job.findings.find((f) => f.assetId === original.id).ignored)
+  assert.equal(next.job.calls, 0)
+  assert.equal(calls, 2)
 })
 
 test('WebDAV 断网后继续传剩余文件，下载完成前保留本机工程，重启后可继续', async (test) => {

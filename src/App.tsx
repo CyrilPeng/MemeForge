@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ArrowRight,
   Cable,
+  ContactRound,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -38,6 +39,7 @@ import type { CaptionEditBase, CaptionSettings } from '../shared/sticker-downloa
 import { jobName, JOB_STATES, retryJobParameters, STEPS, type Step } from './constants'
 import type {
   Asset,
+  Finding,
   GifEdit,
   Job,
   JobParameters,
@@ -55,6 +57,8 @@ import Artwork from './components/Artwork'
 import Modal from './components/Modal'
 import WorkspaceNavigation from './components/WorkspaceNavigation'
 import ChatPanel from './components/ChatPanel'
+import CharacterLibrary from './components/CharacterLibrary'
+import SuiteModal from './components/SuiteModal'
 import StickerCard from './components/StickerCard'
 import SettingsModal from './components/SettingsModal'
 import GenerationModal from './components/GenerationModal'
@@ -119,6 +123,8 @@ export default function App() {
   const [materialFocus, setMaterialFocus] = useState<string>()
   const [wechatTargets, setWechatTargets] = useState<Partial<Record<string, WechatProfile>>>({})
   const [showQuickGif, setShowQuickGif] = useState(false)
+  const [characters, setCharacters] = useState<'browse' | 'save' | null>(null)
+  const [suite, setSuite] = useState<{ projectId: string; jobId?: string } | null>(null)
   const [showHelp, setShowHelp] = useState(false)
   const [mobileNav, setMobileNav] = useState(false)
   const menuTrigger = useRef<HTMLButtonElement>(null)
@@ -129,6 +135,7 @@ export default function App() {
   const [detailSelection, setDetailSelection] = useState<{
     projectId: string
     stickerId: string
+    frame?: number
   } | null>(null)
   const detail =
     project &&
@@ -173,6 +180,8 @@ export default function App() {
       webdavDialog ||
       showExport ||
       showQuickGif ||
+      characters ||
+      suite ||
       showHelp ||
       projectDialog,
   )
@@ -296,7 +305,12 @@ export default function App() {
       void api<ProjectProgress>(`/projects/${id}/progress`, { signal })
         .then(async (progress) => {
           if (controller.signal.aborted || selectedRef.current !== id) return
-          if (progress.revision === revisionRef.current && progress.chatting === chatting) return
+          if (
+            progress.revision === revisionRef.current &&
+            progress.chatting === chatting &&
+            progress.activeJobId === activeJob?.id
+          )
+            return
           const loaded = await api<Project>(`/projects/${id}`, { signal })
           if (controller.signal.aborted || selectedRef.current !== id) return
           setProject((current) =>
@@ -321,7 +335,9 @@ export default function App() {
             if (finished)
               notify(
                 finished.status === 'completed'
-                  ? `${jobName(finished)}完成，${finished.succeeded} 项素材已保存。`
+                  ? finished.kind === 'suite'
+                    ? `整套任务完成，共 ${finished.succeeded} 项，调用模型 ${finished.calls} 次。`
+                    : `${jobName(finished)}完成，${finished.succeeded} 项素材已保存。`
                   : finished.error || `${JOB_STATES[finished.status]}，已完成素材已保存。`,
                 ['failed', 'partial'].includes(finished.status),
               )
@@ -396,6 +412,21 @@ export default function App() {
     setShowCreate(true)
   }
 
+  function openCreatedProject(created: Project) {
+    navigation.current++
+    setSelecting(false)
+    selectedRef.current = created.id
+    setProject(created)
+    setView('studio')
+    setStep('idea')
+    setSelectedIds([])
+    setMultiSelect(false)
+    setFilter('all')
+    setMaterialFocus(undefined)
+    setWechatField(undefined)
+    localStorage.setItem('emoji-studio-project', created.id)
+  }
+
   async function createProject() {
     setAction('create')
     try {
@@ -406,13 +437,7 @@ export default function App() {
         wechatMode: newWechatMode,
         wechatAppreciationIds: newWechatMode ? newAppreciationIds : [],
       })
-      selectedRef.current = created.id
-      setProject(created)
-      setView('studio')
-      setStep('idea')
-      setSelectedIds([])
-      setMultiSelect(false)
-      localStorage.setItem('emoji-studio-project', created.id)
+      openCreatedProject(created)
       setShowCreate(false)
       setNewName('')
       setNewWechatMode(false)
@@ -568,7 +593,12 @@ export default function App() {
     )
     setProject((current) => (current?.id === id ? { ...current, chatting: true } : current))
     try {
-      acceptProject(await post<Project>(`/projects/${id}/chat`, { message }))
+      acceptProject(
+        await post<Project>(`/projects/${id}/chat`, {
+          message,
+          settingsVersion: settings?.version,
+        }),
+      )
       return true
     } catch (failure) {
       setChatDrafts((current) =>
@@ -855,7 +885,14 @@ export default function App() {
     const sticker = project?.stickers[id]
     return !sticker?.gif || sticker.gifStale
   })
-  const trialJob = project?.jobs.find(({ parameters }) => parameters.trialIds)
+  const trialJob = project?.jobs.find(
+    (job): job is Exclude<Job, { kind: 'suite' }> =>
+      job.kind === 'gif' && Boolean(job.parameters.trialIds),
+  )
+  const lastSuite = project?.jobs.find((job) => job.kind === 'suite')
+  const openSuite = (job?: Job) => {
+    if (project) setSuite({ projectId: project.id, jobId: job?.id })
+  }
   const trialIds = trialJob?.parameters.trialIds ?? []
   const trialItems = project?.plan.stickers.filter(({ id }) => trialIds.includes(id)) ?? []
   const trialReady =
@@ -891,6 +928,18 @@ export default function App() {
   }
   const selectWechatProfile = (profile: WechatProfile) => {
     if (project?.wechatMode) setWechatTargets((current) => ({ ...current, [project.id]: profile }))
+  }
+  const openFinding = (finding: Finding) => {
+    if (!project) return
+    setSuite(null)
+    setView('studio')
+    if (finding.format === 'material') {
+      setMaterialFocus(finding.id)
+      changeStep('materials')
+    } else {
+      changeStep(finding.format === 'gif' ? 'gif' : 'stickers')
+      setDetailSelection({ projectId: project.id, stickerId: finding.id, frame: finding.frame })
+    }
   }
   const resolveExportIssue = (path: string) => {
     setShowExport(null)
@@ -940,6 +989,15 @@ export default function App() {
           >
             <FolderHeart aria-hidden="true" size={19} />
             我的表情包<span className="nav-count">{projects.length}</span>
+          </button>
+          <button
+            onClick={() => {
+              setMobileNav(false)
+              setCharacters('browse')
+            }}
+          >
+            <ContactRound aria-hidden="true" size={19} />
+            角色库
           </button>
           <button
             onClick={() => {
@@ -1113,6 +1171,7 @@ export default function App() {
               busy={busy}
               onRetry={requestGeneration}
               onResume={resumeJob}
+              onSuite={openSuite}
             />
           ) : (
             <>
@@ -1143,6 +1202,14 @@ export default function App() {
                   <p>从一个小角色，到一整套有温度的表情。</p>
                 </div>
                 <div className="workspace-actions">
+                  <button
+                    className="button secondary"
+                    disabled={busy}
+                    onClick={() => openSuite(lastSuite)}
+                  >
+                    <WandSparkles aria-hidden="true" size={16} />
+                    整套创作
+                  </button>
                   <button className="button secondary" onClick={() => changeStep('idea')}>
                     <Settings2 aria-hidden="true" size={16} />
                     需求清单
@@ -1233,7 +1300,39 @@ export default function App() {
                       </button>
                     </div>
                   )}
-                  {lastJob && failedItems.length > 0 && (
+                  {!!project.repairCandidates?.length && !activeJob && (
+                    <div className="suite-status" role="status">
+                      <span>
+                        {project.repairCandidates.length} 份返工候选待比较 · 当前仍使用原稿
+                      </span>
+                      <button className="text-button" onClick={() => openSuite(lastSuite)}>
+                        比较候选 <ArrowRight size={15} aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                  {lastJob?.kind === 'suite' &&
+                    !activeJob &&
+                    (!project.repairCandidates?.length || lastJob.status !== 'completed') && (
+                      <div className="suite-status" role="status">
+                        <span>
+                          {jobName(lastJob)} · {JOB_STATES[lastJob.status]} · {lastJob.calls} 次调用
+                          {lastJob.findings?.length
+                            ? ' · ' + lastJob.findings.length + ' 条建议'
+                            : ''}
+                        </span>
+                        <button className="text-button" onClick={() => openSuite(lastJob)}>
+                          {lastJob.status !== 'completed'
+                            ? '核对剩余任务'
+                            : lastJob.parameters.custom
+                              ? '查看对比稿任务'
+                              : lastJob.parameters.mode === 'trial'
+                                ? '查看试做结果'
+                                : '查看质检报告'}
+                          <ArrowRight size={15} aria-hidden="true" />
+                        </button>
+                      </div>
+                    )}
+                  {lastJob && lastJob.kind !== 'suite' && failedItems.length > 0 && (
                     <div className="failed-job" role="status">
                       <span>
                         {failedItems.length} 项生成未完成。{lastJob?.error}
@@ -1287,6 +1386,7 @@ export default function App() {
                       background={background}
                       onGenerate={() => requestGeneration({ kind: 'portrait' })}
                       onLock={(id, locked) => void lockCharacter(id, locked)}
+                      onSaveCharacter={() => setCharacters('save')}
                       onEdit={() => changeStep('idea')}
                     />
                   ) : step === 'materials' ? (
@@ -1569,12 +1669,11 @@ export default function App() {
                           const source =
                             gif && filter !== 'png' && playGifs ? state.gif : state?.png
                           const jobItem = activeJob?.items.find(
-                            (candidate) => candidate.id === item.id,
+                            (candidate) =>
+                              candidate.id === item.id &&
+                              ['running', 'queued'].includes(candidate.status),
                           )
-                          const generating =
-                            jobItem && ['running', 'queued'].includes(jobItem.status)
-                              ? JOB_STATES[jobItem.status]
-                              : undefined
+                          const generating = jobItem ? JOB_STATES[jobItem.status] : undefined
                           return (
                             <StickerCard
                               key={item.id}
@@ -1711,6 +1810,7 @@ export default function App() {
       {showSettings && (
         <SettingsModal
           settings={settings}
+          onLoaded={setSettings}
           onSaved={(configuration) => {
             setSettings(configuration)
             notify('模型连接已保存。')
@@ -1858,6 +1958,55 @@ export default function App() {
           onResolve={resolveExportIssue}
         />
       )}
+      {suite && project?.id === suite.projectId && (
+        <SuiteModal
+          key={suite.projectId}
+          project={project}
+          settings={settings}
+          job={project.jobs.find((job) => job.id === suite.jobId)}
+          busy={busy}
+          onChange={acceptProject}
+          onClose={() => setSuite(null)}
+          onOpen={openFinding}
+          onSettings={() => {
+            setSuite(null)
+            setShowSettings(true)
+          }}
+          onStep={(next, stickerId) => {
+            setSuite(null)
+            setView('studio')
+            changeStep(next)
+            if (stickerId) setDetail(stickerId)
+          }}
+          onStart={(updated, job) => {
+            acceptProject(updated)
+            setSuite(null)
+            setView('studio')
+            changeStep(
+              job.items.some((item) => item.phase === 'portrait')
+                ? 'portrait'
+                : job.items.some((item) => item.phase === 'gif' || item.phase === 'repair')
+                  ? 'gif'
+                  : 'stickers',
+            )
+          }}
+        />
+      )}
+      {characters && (
+        <CharacterLibrary
+          project={project}
+          initialMode={characters}
+          canPlan={settings.canPlan}
+          settingsVersion={settings.version}
+          planningModel={settings.chat.model}
+          onClose={() => setCharacters(null)}
+          onCreated={(created) => {
+            setCharacters(null)
+            openCreatedProject(created)
+            void refreshList().catch(() => notify('作品已创建，暂时无法刷新列表。', true))
+          }}
+        />
+      )}
       {showQuickGif && <QuickGifModal settings={settings} onClose={() => setShowQuickGif(false)} />}
       {project && detail && (
         <StickerDetail
@@ -1865,6 +2014,7 @@ export default function App() {
           project={project}
           stickerId={detail}
           initialFormat={step === 'gif' ? 'gif' : 'png'}
+          initialFrame={detailSelection?.frame}
           busy={busy}
           onGenerate={(kind, note) => {
             const id = detail

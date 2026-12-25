@@ -1,8 +1,14 @@
-import { assignSetting, serviceOrigin, settingLabels } from '../shared/settings-edit.mjs'
+import { randomUUID } from 'node:crypto'
+import {
+  assignSetting,
+  pricingGuards,
+  serviceOrigin,
+  settingLabels,
+} from '../shared/settings-edit.mjs'
 import { sameServiceOrigin } from '../shared/loopback.mjs'
-import { publicSettings, settingsSchema } from './schemas.mjs'
+import { initialSettings, publicSettings, settingsSchema } from './schemas.mjs'
 
-const kinds = ['chat', 'image']
+const kinds = ['chat', 'image', 'vision']
 const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const badRequest = (message) => Object.assign(new Error(message), { status: 400 })
 
@@ -18,8 +24,6 @@ export function settingsSnapshot(store) {
   const { id, revision } = store.settingsClock
   return {
     ...publicSettings(store.settings),
-    proxyUrl: '',
-    hasProxyUrl: Boolean(store.settings.proxyUrl),
     version: { id, revision },
   }
 }
@@ -29,8 +33,9 @@ export function settingsSnapshot(store) {
 export function feedbackRedactor(...snapshots) {
   const hidden = new Set()
   for (const settings of snapshots) {
-    hidden.add(settings.chat.apiKey)
-    hidden.add(settings.image.apiKey)
+    for (const profile of [settings, ...settings.profiles]) {
+      for (const kind of kinds) hidden.add(profile[kind].apiKey)
+    }
     hidden.add(settings.proxyUrl)
     const proxy = URL.parse(settings.proxyUrl)
     if (!proxy) continue
@@ -97,7 +102,7 @@ function legacyUpdate(body, onlyKind) {
   if (!Array.isArray(clearKeys)) throw badRequest('密钥操作无效。')
   for (const path of Object.keys(settingLabels)) {
     const [group, field] = path.split('.')
-    if (onlyKind && field && group !== onlyKind) continue
+    if (onlyKind && group !== onlyKind && (field || group === 'profileName')) continue
     const input = field ? body[group] : body
     if (field === 'apiKey') {
       if (clearKeys.includes(group)) keyActions[group] = { action: 'clear' }
@@ -114,9 +119,38 @@ function legacyUpdate(body, onlyKind) {
   return { changes, keyActions, baseVersion: body.version }
 }
 
+function changeProfile({ profiles, proxyUrl, timeoutSeconds, ...active }, action) {
+  if (action.type === 'create') {
+    if (typeof action.name !== 'string') throw badRequest('请填写配置名称。')
+    return {
+      ...initialSettings({}),
+      profileId: randomUUID(),
+      profileName: action.name,
+      profiles: [active, ...profiles],
+      proxyUrl,
+      timeoutSeconds,
+    }
+  }
+  const target = profiles.find((entry) => entry.profileId === action.id)
+  if (!target) throw badRequest('请选择另一套已保存的配置。')
+  const remaining = profiles.filter((entry) => entry !== target)
+  if (action.type === 'switch') remaining.unshift(active)
+  return { ...target, profiles: remaining, proxyUrl, timeoutSeconds }
+}
+
 export function mergeSettings(current, clock, body = {}, onlyKind) {
   if (!record(body)) throw badRequest('设置请求应为对象。')
-  const modern = ['changes', 'baseVersion', 'keyActions'].some((key) => Object.hasOwn(body, key))
+  const modern = ['changes', 'baseVersion', 'keyActions', 'profileAction'].some((key) =>
+    Object.hasOwn(body, key),
+  )
+  const { profileAction } = body
+  if (
+    profileAction !== undefined &&
+    (onlyKind ||
+      !record(profileAction) ||
+      !['create', 'switch', 'delete'].includes(profileAction.type))
+  )
+    throw badRequest('配置操作无效。')
   const {
     changes = {},
     keyActions = {},
@@ -132,13 +166,29 @@ export function mergeSettings(current, clock, body = {}, onlyKind) {
   )
     throw badRequest('缺少有效的设置版本，请重新打开模型连接。')
 
+  // Even identical service URLs can belong to different accounts. Never apply an earlier
+  // profile's drafts, key rotations or trial requests to the newly selected profile.
+  if (
+    baseVersion &&
+    (baseVersion.id !== clock.id ||
+      baseVersion.revision > clock.revision ||
+      (clock.fields.profileId ?? 0) > baseVersion.revision)
+  ) {
+    throw new SettingsConflict(
+      ['profileId'],
+      ['profileId'],
+      settingsSnapshot({ settings: current, settingsClock: clock }),
+    )
+  }
   const next = structuredClone(current)
-  const guards = new Set()
+  const guards = new Set(pricingGuards(changes))
   for (const [path, value] of Object.entries(changes)) {
     if (
       !Object.hasOwn(settingLabels, path) ||
       path.endsWith('.apiKey') ||
-      (onlyKind && path.includes('.') && !path.startsWith(onlyKind + '.'))
+      (onlyKind &&
+        (path.includes('.') || path === 'profileName') &&
+        !path.startsWith(onlyKind + '.'))
     )
       throw badRequest('设置中包含不适用的字段。')
     guards.add(path)
@@ -173,16 +223,14 @@ export function mergeSettings(current, clock, body = {}, onlyKind) {
   // Preview exactly the provider the user saw, not a concurrently replaced destination or proxy.
   if (onlyKind) {
     for (const path of Object.keys(settingLabels))
-      if (path.startsWith(onlyKind + '.') || !path.includes('.')) guards.add(path)
+      if (path.startsWith(onlyKind + '.') || path === 'proxyUrl' || path === 'timeoutSeconds')
+        guards.add(path)
   }
   if (baseVersion) {
     const changed = Object.keys(settingLabels).filter(
-      (path) =>
-        baseVersion.id !== clock.id ||
-        baseVersion.revision > clock.revision ||
-        (clock.fields[path] ?? 0) > baseVersion.revision,
+      (path) => (clock.fields[path] ?? 0) > baseVersion.revision,
     )
-    const conflicts = changed.filter((path) => guards.has(path))
+    const conflicts = changed.filter((path) => profileAction?.type === 'delete' || guards.has(path))
     if (conflicts.length)
       throw new SettingsConflict(
         conflicts,
@@ -198,5 +246,6 @@ export function mergeSettings(current, clock, body = {}, onlyKind) {
         throw badRequest('密钥与服务地址不匹配，请核对地址并重新输入密钥。')
     }
   }
-  return settingsSchema.parse(next)
+  const saved = settingsSchema.parse(next)
+  return profileAction ? settingsSchema.parse(changeProfile(saved, profileAction)) : saved
 }

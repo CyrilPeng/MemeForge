@@ -17,6 +17,7 @@ import { api, ApiError, post } from '../api'
 import { JOB_NAMES } from '../constants'
 import { readDesign, recordDesign, type StoryboardEdits } from '../storyboard-edits'
 import { acceptsReferenceImages } from '../../shared/image-capabilities.mjs'
+import { describeCost } from '../../shared/model-cost.mjs'
 import type { AnimationDesign, Estimate, JobParameters, Project, Settings } from '../types'
 
 export function replacementEstimate(failure: unknown) {
@@ -35,7 +36,8 @@ export function describeEstimate(estimate: Estimate) {
   const llm = estimate.planningCalls
     ? `，另有 ${estimate.planningCalls} 次 LLM 规划（${estimate.planningModel}）`
     : ''
-  return `${estimate.outputs} 项 · ${estimate.mode} · ${image}${llm}`
+  const cost = estimate.calls || estimate.planningCalls ? ` · ${describeCost(estimate.cost)}` : ''
+  return `${estimate.outputs} 项 · ${estimate.mode} · ${image}${llm}${cost}`
 }
 
 export function EstimateChange({ before, after }: { before: Estimate; after: Estimate }) {
@@ -67,7 +69,9 @@ export function EstimateChange({ before, after }: { before: Estimate; after: Est
         before.connection === after.connection &&
         (before.termsId !== after.termsId || before.planRevision === after.planRevision) &&
         describeEstimate(before) === describeEstimate(after) && (
-          <p>目标和调用次数未变，但原确认已失效。请重新核对模型连接、参考图和请求参数。</p>
+          <p>
+            目标和调用次数未变，但原确认已失效。请重新核对当前素材版本、参考图、模型连接和请求参数。
+          </p>
         )}
     </div>
   )
@@ -194,7 +198,10 @@ export default function GenerationModal({
         `/projects/${project.id}/animation-designs`,
         {
           method: 'POST',
-          body: JSON.stringify({ ids: incomplete.map(({ id }) => id) }),
+          body: JSON.stringify({
+            ids: incomplete.map(({ id }) => id),
+            settingsVersion: settings.version,
+          }),
           signal: controller.signal,
         },
       )
@@ -261,13 +268,13 @@ export default function GenerationModal({
   async function quoteAfterSave() {
     const saved = await persist()
     const next = await refreshQuote()
-    if (next.planRevision !== saved.planRevision) await reviewPlan()
     if (
       !estimate?.termsId ||
       next.termsId !== estimate.termsId ||
       next.planRevision !== saved.planRevision
     ) {
       if (estimate) setPrior({ estimate, draft })
+      await reviewPlan()
       return
     }
     return next
@@ -278,7 +285,7 @@ export default function GenerationModal({
       if (latest && before) {
         setPrior({ estimate: before, draft })
         setEstimate(latest)
-        if (latest.planRevision !== project.planRevision) await reviewPlan()
+        await reviewPlan()
         return
       }
       if (failure instanceof ApiError && failure.data.code === 'plan_changed') {
@@ -665,13 +672,15 @@ export default function GenerationModal({
           )}
           <span>{estimate?.model}</span>
         </div>
-        <p>
-          {!estimate
-            ? '取得估算后才能确认生成。'
-            : estimate.calls
-              ? '费用按你的服务商计费。失败项可以单独重试，已完成素材会保留。'
-              : '本次在本机处理素材。'}
-        </p>
+        {!estimating && estimate && Boolean(estimate.calls || estimate.planningCalls) && (
+          <p>
+            <strong>{describeCost(estimate.cost)}</strong> · 实际费用以服务商账单为准。
+          </p>
+        )}
+        {!estimate && <p>取得估算后才能确认生成。</p>}
+        {!estimating && estimate && !estimate.calls && !estimate.planningCalls && (
+          <p>本次在本机处理素材。</p>
+        )}
       </div>
       {estimate?.referenceNotice && (
         <p role="status" className="field-note">

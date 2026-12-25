@@ -3,15 +3,19 @@ import {
   Cable,
   Check,
   ChevronDown,
+  Coins,
   ImagePlus,
   LoaderCircle,
   MessageSquare,
+  ScanEye,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Zap,
 } from 'lucide-react'
 import Modal from './Modal'
+import ModelProfiles, { type ProfileEdit } from './ModelProfiles'
+import type { ModelKind, Pricing } from '../../shared/model-cost.mjs'
 import { api, ApiError } from '../api'
 import type { Settings, SmokeResult } from '../types'
 import { isLoopbackUrl, sameServiceOrigin } from '../../shared/loopback.mjs'
@@ -28,25 +32,25 @@ import {
 
 function latestValue(settings: Settings, path: string) {
   if (path === 'proxyUrl') return settings.hasProxyUrl ? '已配置（地址隐藏）' : '未配置'
-  if (path === 'chat.apiKey' || path === 'image.apiKey')
-    return settings[path === 'chat.apiKey' ? 'chat' : 'image'].hasApiKey
-      ? '已保存（密钥隐藏）'
-      : '未保存'
+  if (path.endsWith('.apiKey'))
+    return settings[path.split('.')[0] as ModelKind].hasApiKey ? '已保存（密钥隐藏）' : '未保存'
   const value = settingValue(settings, path)
   if (path.endsWith('.extraBody')) return '附加参数已更新'
   if (path.endsWith('.baseUrl') || path === 'gif.endpoint')
     return serviceOrigin(String(value)) || '未配置'
   if (typeof value === 'boolean') return value ? '已开启' : '已关闭'
-  return String(value || '未填写')
+  return value === 0 ? '0' : String(value || '未填写')
 }
 
 export default function SettingsModal({
   settings,
   onSaved,
+  onLoaded,
   onClose,
 }: {
   settings: Settings
   onSaved: (settings: Settings) => void
+  onLoaded: (settings: Settings) => void
   onClose: () => void
 }) {
   const [baseline, setBaseline] = useState(settings)
@@ -55,15 +59,28 @@ export default function SettingsModal({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [conflict, setConflict] = useState<SettingsConflict | null>(null)
+  const [profileEdit, setProfileEdit] = useState<ProfileEdit>()
+  const switched = conflict?.fields.includes('profileId')
+  const currencyConflict =
+    conflict &&
+    draft.pricing.currency !== conflict.settings.pricing.currency &&
+    conflict.fields.some((path) => path.startsWith('pricing.'))
   const conflictBox = useRef<HTMLDivElement>(null)
   const saveButton = useRef<HTMLButtonElement>(null)
-  const locked = Boolean(busy || conflict)
+  const locked = Boolean(busy || conflict || profileEdit)
   const [testResults, setTestResults] = useState<Record<string, string>>({})
   const [clearKeys, setClearKeys] = useState<string[]>([])
-  const [smokeResults, setSmokeResults] = useState<Partial<Record<'chat' | 'image', SmokeResult>>>(
-    {},
-  )
+  const [smokeResults, setSmokeResults] = useState<Partial<Record<ModelKind, SmokeResult>>>({})
   const pending = useRef<AbortController>(null)
+  const changes = settingsUpdate(baseline, draft, clearKeys)
+  const dirty = Boolean(
+    Object.keys(changes.changes).length || Object.keys(changes.keyActions).length,
+  )
+  const errorBox = useRef<HTMLParagraphElement>(null)
+  const priceBox = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    if (error) errorBox.current?.focus()
+  }, [error])
   useEffect(() => () => pending.current?.abort(), [])
   useEffect(() => {
     if (conflict) conflictBox.current?.focus()
@@ -84,8 +101,16 @@ export default function SettingsModal({
     if (!(failure instanceof ApiError) || failure.status !== 409) return false
     const { settings: latest, fields, changed } = failure.data
     if (!latest || !Array.isArray(fields) || !Array.isArray(changed)) return false
+    const pendingDraft =
+      profileEdit?.type === 'rename' ? { ...draft, profileName: profileEdit.name } : draft
+    setDraft(pendingDraft)
+    setProfileEdit(undefined)
     setConflict(
-      draftConflict(baseline, draft, clearKeys, { settings: latest as Settings, fields, changed }),
+      draftConflict(baseline, pendingDraft, clearKeys, {
+        settings: latest as Settings,
+        fields,
+        changed,
+      }),
     )
     resetResults()
     setNotice('')
@@ -94,18 +119,25 @@ export default function SettingsModal({
   function resolveConflict(keepMine: boolean) {
     if (!conflict) return
     const next = rebaseSettings(baseline, draft, clearKeys, conflict, keepMine)
+    onLoaded(conflict.settings)
     setBaseline(conflict.settings)
     setDraft(next.draft)
     setClearKeys(next.clears)
     setConflict(null)
+    if (next.draft.profileName !== conflict.settings.profileName) {
+      setProfileEdit({ type: 'rename', name: next.draft.profileName })
+      setDraft({ ...next.draft, profileName: conflict.settings.profileName })
+    }
     requestAnimationFrame(() => saveButton.current?.focus())
     setNotice(
-      next.reenterKey
-        ? '服务地址已变化，原地址的密钥操作已撤销。请核对新地址并重新输入密钥，再保存或试跑。'
-        : '已合并设置，其他未保存的修改已保留。请核对后再次保存或试跑。',
+      switched
+        ? '已载入当前配置。'
+        : next.reenterKey
+          ? '服务地址已变化，原地址的密钥操作已撤销。请核对新地址并重新输入密钥，再保存或试跑。'
+          : '已合并设置，其他未保存的修改已保留。请核对后再次保存或试跑。',
     )
   }
-  const change = (kind: 'chat' | 'image', field: string, value: string | boolean) => {
+  const change = (kind: ModelKind, field: string, value: string | boolean) => {
     setTestResults((current) => ({ ...current, [kind]: '' }))
     setSmokeResults((current) => ({ ...current, [kind]: undefined }))
     const moved = field === 'baseUrl' && !sameServiceOrigin(draft[kind].baseUrl, String(value))
@@ -117,25 +149,25 @@ export default function SettingsModal({
       [kind]: { ...current[kind], ...(moved ? { apiKey: '' } : {}), [field]: value },
     }))
   }
-  function toggleClear(target: 'chat' | 'image' | 'proxy', checked: boolean) {
+  function toggleClear(target: ModelKind | 'proxy', checked: boolean) {
     if (target === 'proxy') setDraft((value) => ({ ...value, proxyUrl: '' }))
     else setDraft((value) => ({ ...value, [target]: { ...value[target], apiKey: '' } }))
     setClearKeys((value) => value.filter((item) => item !== target).concat(checked ? [target] : []))
     resetResults()
   }
-  function changeProtocol(kind: 'chat' | 'image', protocol: string) {
+  function changeProtocol(kind: ModelKind, protocol: string) {
     change(kind, 'protocol', protocol)
-    if (kind !== 'chat') return
+    if (kind === 'image') return
     const openai = 'https://api.openai.com/v1'
     const anthropic = 'https://api.anthropic.com/v1'
-    if (protocol === 'anthropic' && draft.chat.baseUrl === openai) {
+    if (protocol === 'anthropic' && draft[kind].baseUrl === openai) {
       change(kind, 'baseUrl', anthropic)
-      if (draft.chat.model === 'gpt-4.1') change(kind, 'model', '')
+      if (draft[kind].model === 'gpt-4.1') change(kind, 'model', '')
     }
-    if (protocol !== 'anthropic' && draft.chat.baseUrl === anthropic)
+    if (protocol !== 'anthropic' && draft[kind].baseUrl === anthropic)
       change(kind, 'baseUrl', openai)
   }
-  async function test(kind: 'chat' | 'image', mode: 'test' | 'smoke', withReference = false) {
+  async function test(kind: ModelKind, mode: 'test' | 'smoke', withReference = false) {
     const controller = new AbortController()
     pending.current = controller
     setBusy(
@@ -169,21 +201,38 @@ export default function SettingsModal({
       setBusy('')
     }
   }
-  async function save() {
+  function pricesValid() {
+    const invalidPrice = priceBox.current?.querySelector<HTMLInputElement>('input:invalid')
+    if (!invalidPrice || !priceBox.current) return true
+    priceBox.current.open = true
+    requestAnimationFrame(() => invalidPrice.reportValidity())
+    return false
+  }
+  async function save(edit?: ProfileEdit) {
+    if (!edit && !pricesValid()) return
     const controller = new AbortController()
     pending.current = controller
-    setBusy('save')
+    setBusy(edit ? 'profile' : 'save')
     setError('')
     setNotice('')
     try {
-      const body = settingsUpdate(baseline, draft, clearKeys)
+      const update = edit?.type === 'delete' ? { baseVersion: baseline.version } : changes
+      const body =
+        edit?.type === 'rename'
+          ? { ...changes, changes: { ...changes.changes, profileName: edit.name } }
+          : { ...update, profileAction: edit }
       const saved = await api<Settings>(
         '/settings',
         settingsRequest('PUT', body, controller.signal),
       )
       if (controller.signal.aborted) return
       onSaved(saved)
-      onClose()
+      if (!edit) return onClose()
+      setBaseline(saved)
+      setDraft(structuredClone(saved))
+      setClearKeys([])
+      setProfileEdit(undefined)
+      resetResults()
     } catch (failure) {
       if (!controller.signal.aborted && !handleConflict(failure))
         setError((failure as Error).message)
@@ -191,205 +240,359 @@ export default function SettingsModal({
       setBusy('')
     }
   }
+  function protocolOptions(kind: 'chat' | 'vision') {
+    return (
+      <>
+        {draft[kind].protocol === 'chat-completions' && (
+          <label className="field">
+            Chat Completions Token 参数
+            <select
+              {...fieldProps(kind + '.maxTokensField')}
+              value={draft[kind].maxTokensField}
+              onChange={(event) => change(kind, 'maxTokensField', event.target.value)}
+            >
+              <option value="max_completion_tokens">max_completion_tokens</option>
+              <option value="max_tokens">max_tokens</option>
+            </select>
+          </label>
+        )}
+        {draft[kind].protocol === 'anthropic' && (
+          <label className="field">
+            Anthropic API 版本
+            <input
+              {...fieldProps(kind + '.anthropicVersion')}
+              value={draft[kind].anthropicVersion}
+              onChange={(event) => change(kind, 'anthropicVersion', event.target.value)}
+              placeholder="2026-10-21"
+            />
+          </label>
+        )}
+      </>
+    )
+  }
+  function structuredOutput(kind: 'chat' | 'vision') {
+    return (
+      <>
+        {draft[kind].protocol !== 'anthropic' && (
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
+              {...fieldProps(kind + '.structuredOutput')}
+              checked={draft[kind].structuredOutput}
+              onChange={(event) => change(kind, 'structuredOutput', event.target.checked)}
+            />
+            {kind === 'chat' ? 'LLM' : '视觉质检模型'} 支持 JSON 结构化输出
+          </label>
+        )}
+      </>
+    )
+  }
+  function providerFields(kind: ModelKind) {
+    const savedKey =
+      baseline[kind].hasApiKey && sameServiceOrigin(draft[kind].baseUrl, baseline[kind].baseUrl)
+    const result = smokeResults[kind]
+    return (
+      <>
+        <label className="field">
+          基础地址
+          <input
+            type="url"
+            {...fieldProps(kind + '.baseUrl')}
+            value={draft[kind].baseUrl}
+            onChange={(event) => change(kind, 'baseUrl', event.target.value)}
+            placeholder="https://你的服务/v1"
+          />
+        </label>
+        <label className="field">
+          API Key
+          <div className="key-input">
+            <input
+              type="password"
+              {...fieldProps(kind + '.apiKey')}
+              autoComplete="off"
+              value={draft[kind].apiKey || ''}
+              onChange={(event) => change(kind, 'apiKey', event.target.value)}
+              placeholder={
+                savedKey && !clearKeys.includes(kind)
+                  ? '已保存，留空保持原密钥'
+                  : isLoopbackUrl(draft[kind].baseUrl)
+                    ? '本地网关允许时可留空'
+                    : '填写你的 API Key'
+              }
+            />
+            {savedKey && !clearKeys.includes(kind) && !draft[kind].apiKey && (
+              <span>
+                <ShieldCheck aria-hidden="true" size={15} />
+                已保存
+              </span>
+            )}
+          </div>
+        </label>
+        {baseline[kind].hasApiKey && !savedKey && (
+          <p className="field-note">已更换服务源，旧密钥不会带到新地址。</p>
+        )}
+        {savedKey && (
+          <label className="checkbox-label mini">
+            <input
+              type="checkbox"
+              {...fieldProps(kind + '.apiKey')}
+              checked={clearKeys.includes(kind)}
+              onChange={(event) => toggleClear(kind, event.target.checked)}
+            />
+            清除已保存的密钥
+          </label>
+        )}
+        <label className="field">
+          模型名称
+          <input
+            {...fieldProps(kind + '.model')}
+            value={draft[kind].model}
+            onChange={(event) => change(kind, 'model', event.target.value)}
+            placeholder={
+              kind === 'vision'
+                ? '支持图片输入的模型名'
+                : kind === 'chat'
+                  ? 'gpt-4.1'
+                  : 'gpt-image-1'
+            }
+          />
+        </label>
+        <label className="field">
+          接口协议
+          <select
+            {...fieldProps(kind + '.protocol')}
+            value={draft[kind].protocol}
+            onChange={(event) => changeProtocol(kind, event.target.value)}
+          >
+            {kind !== 'image' ? (
+              <>
+                <option value="chat-completions">Chat Completions</option>
+                <option value="responses">Responses</option>
+                <option value="anthropic">Anthropic Messages</option>
+              </>
+            ) : (
+              <>
+                <option value="images">Images · 生成 / 编辑</option>
+                <option value="chat-completions">多模态 Chat Completions</option>
+              </>
+            )}
+          </select>
+        </label>
+        {kind === 'chat' && <p className="field-note">可选配置，用于创作规划和自动设计动作。</p>}
+        <div className="provider-actions">
+          <button
+            className="button secondary"
+            disabled={locked}
+            onClick={() => void test(kind, 'test')}
+          >
+            {busy === kind + '-test' ? (
+              <LoaderCircle aria-hidden="true" size={16} className="spin" />
+            ) : (
+              <Cable aria-hidden="true" size={16} />
+            )}
+            测试连接
+          </button>
+          {kind !== 'vision' && (
+            <button
+              className="button secondary"
+              disabled={locked}
+              onClick={() => void test(kind, 'smoke')}
+            >
+              {busy === (kind === 'chat' ? 'chat-smoke' : 'image-smoke-generate') ? (
+                <LoaderCircle aria-hidden="true" size={16} className="spin" />
+              ) : (
+                <Sparkles aria-hidden="true" size={16} />
+              )}
+              {kind === 'chat' ? '试跑创作方案' : '试跑文生图'}
+            </button>
+          )}
+          {kind === 'image' && (
+            <button
+              className="button secondary"
+              disabled={locked || (draft.image.protocol === 'images' && !draft.image.supportsEdits)}
+              onClick={() => void test('image', 'smoke', true)}
+            >
+              {busy === 'image-smoke-edit' ? (
+                <LoaderCircle aria-hidden="true" size={16} className="spin" />
+              ) : (
+                <ImagePlus aria-hidden="true" size={16} />
+              )}
+              试跑参考图编辑
+            </button>
+          )}
+        </div>
+        {busy.startsWith(kind + '-smoke') && (
+          <p className="field-note" role="status">
+            模型正在处理。
+            <button className="button small secondary" onClick={() => pending.current?.abort()}>
+              取消请求
+            </button>
+          </p>
+        )}
+        {testResults[kind] && (
+          <p className="field-note" role="status">
+            {testResults[kind]}
+          </p>
+        )}
+        {result?.kind === 'chat' && (
+          <div className="smoke-result" role="status">
+            <strong>
+              {result.plan.name} · {result.plan.count} 张
+            </strong>
+            <span>{result.plan.stickers.map((item) => item.label).join('、')}</span>
+          </div>
+        )}
+        {result?.kind === 'image' && (
+          <div className="smoke-result" role="status">
+            <img
+              src={result.preview}
+              width={120}
+              height={120}
+              alt="模型试跑返回的表情"
+              className="checkerboard"
+            />
+            <span>{result.withReference ? '参考图生图' : '文生图'} · 240 × 240 PNG</span>
+            <a className="button small secondary" href={result.preview} download="model-test.png">
+              下载测试图
+            </a>
+          </div>
+        )}
+      </>
+    )
+  }
   return (
-    <Modal title="连接你的 AI" eyebrow="MODEL CONNECTIONS" onClose={onClose} wide>
+    <Modal
+      title="连接你的 AI"
+      eyebrow="MODEL CONNECTIONS"
+      onClose={() => {
+        if (busy !== 'save' && busy !== 'profile') onClose()
+      }}
+      wide
+    >
       <p className="modal-description">
         图像表情使用生图服务。需要对话规划或自动设计分镜时，再连接 LLM。
       </p>
+      <ModelProfiles
+        settings={baseline}
+        disabled={Boolean(busy || conflict)}
+        dirty={dirty}
+        saving={busy === 'profile'}
+        edit={profileEdit}
+        setEdit={(edit) => {
+          if (!edit || edit.type === 'delete' || pricesValid()) setProfileEdit(edit)
+        }}
+        onSave={(edit) => void save(edit)}
+      />
       <div className="provider-grid">
-        {(['chat', 'image'] as const).map((kind) => {
-          const savedKey =
-            baseline[kind].hasApiKey &&
-            sameServiceOrigin(draft[kind].baseUrl, baseline[kind].baseUrl)
-          const result = smokeResults[kind]
-          return (
-            <section className="provider-card" key={kind}>
-              <header>
-                <span className={`provider-icon ${kind}`}>
-                  {kind === 'chat' ? (
-                    <MessageSquare aria-hidden="true" size={21} />
-                  ) : (
-                    <ImagePlus aria-hidden="true" size={21} />
-                  )}
-                </span>
-                <div>
-                  <h3>{kind === 'chat' ? 'LLM · 可选' : '生图 · 角色与表情'}</h3>
-                  <small>
-                    {kind === 'chat' ? '理解想法、规划文案与动作' : '定妆、静态表情与动画帧'}
-                  </small>
-                </div>
-              </header>
-              <label className="field">
-                基础地址
-                <input
-                  type="url"
-                  {...fieldProps(kind + '.baseUrl')}
-                  value={draft[kind].baseUrl}
-                  onChange={(event) => change(kind, 'baseUrl', event.target.value)}
-                  placeholder="https://你的服务/v1"
-                />
-              </label>
-              <label className="field">
-                API Key
-                <div className="key-input">
-                  <input
-                    type="password"
-                    {...fieldProps(kind + '.apiKey')}
-                    autoComplete="off"
-                    value={draft[kind].apiKey || ''}
-                    onChange={(event) => change(kind, 'apiKey', event.target.value)}
-                    placeholder={
-                      savedKey && !clearKeys.includes(kind)
-                        ? '已保存，留空保持原密钥'
-                        : isLoopbackUrl(draft[kind].baseUrl)
-                          ? '本地网关允许时可留空'
-                          : '填写你的 API Key'
-                    }
-                  />
-                  {savedKey && !clearKeys.includes(kind) && !draft[kind].apiKey && (
-                    <span>
-                      <ShieldCheck aria-hidden="true" size={15} />
-                      已保存
-                    </span>
-                  )}
-                </div>
-              </label>
-              {baseline[kind].hasApiKey && !savedKey && (
-                <p className="field-note">已更换服务源，旧密钥不会带到新地址。</p>
-              )}
-              {savedKey && (
-                <label className="checkbox-label mini">
-                  <input
-                    type="checkbox"
-                    {...fieldProps(kind + '.apiKey')}
-                    checked={clearKeys.includes(kind)}
-                    onChange={(event) => toggleClear(kind, event.target.checked)}
-                  />
-                  清除已保存的密钥
-                </label>
-              )}
-              <label className="field">
-                模型名称
-                <input
-                  {...fieldProps(kind + '.model')}
-                  value={draft[kind].model}
-                  onChange={(event) => change(kind, 'model', event.target.value)}
-                  placeholder={kind === 'chat' ? 'gpt-4.1' : 'gpt-image-1'}
-                />
-              </label>
-              <label className="field">
-                接口协议
-                <select
-                  {...fieldProps(kind + '.protocol')}
-                  value={draft[kind].protocol}
-                  onChange={(event) => changeProtocol(kind, event.target.value)}
-                >
-                  {kind === 'chat' ? (
-                    <>
-                      <option value="chat-completions">Chat Completions</option>
-                      <option value="responses">Responses</option>
-                      <option value="anthropic">Anthropic Messages</option>
-                    </>
-                  ) : (
-                    <>
-                      <option value="images">Images · 生成 / 编辑</option>
-                      <option value="chat-completions">多模态 Chat Completions</option>
-                    </>
-                  )}
-                </select>
-              </label>
-              {kind === 'chat' && (
-                <p className="field-note">可选配置，用于创作规划和自动设计动作。</p>
-              )}
-              <div className="provider-actions">
-                <button
-                  className="button secondary"
-                  disabled={locked}
-                  onClick={() => void test(kind, 'test')}
-                >
-                  {busy === kind + '-test' ? (
-                    <LoaderCircle aria-hidden="true" size={16} className="spin" />
-                  ) : (
-                    <Cable aria-hidden="true" size={16} />
-                  )}
-                  测试连接
-                </button>
-                <button
-                  className="button secondary"
-                  disabled={locked}
-                  onClick={() => void test(kind, 'smoke')}
-                >
-                  {busy === (kind === 'chat' ? 'chat-smoke' : 'image-smoke-generate') ? (
-                    <LoaderCircle aria-hidden="true" size={16} className="spin" />
-                  ) : (
-                    <Sparkles aria-hidden="true" size={16} />
-                  )}
-                  {kind === 'chat' ? '试跑创作方案' : '试跑文生图'}
-                </button>
-                {kind === 'image' && (
-                  <button
-                    className="button secondary"
-                    disabled={
-                      locked || (draft.image.protocol === 'images' && !draft.image.supportsEdits)
-                    }
-                    onClick={() => void test('image', 'smoke', true)}
-                  >
-                    {busy === 'image-smoke-edit' ? (
-                      <LoaderCircle aria-hidden="true" size={16} className="spin" />
-                    ) : (
-                      <ImagePlus aria-hidden="true" size={16} />
-                    )}
-                    试跑参考图编辑
-                  </button>
+        {(['chat', 'image'] as const).map((kind) => (
+          <section className="provider-card" key={kind}>
+            <header>
+              <span className={`provider-icon ${kind}`}>
+                {kind === 'chat' ? (
+                  <MessageSquare aria-hidden="true" size={21} />
+                ) : (
+                  <ImagePlus aria-hidden="true" size={21} />
                 )}
+              </span>
+              <div>
+                <h3>{kind === 'chat' ? 'LLM · 可选' : '生图 · 角色与表情'}</h3>
+                <small>
+                  {kind === 'chat' ? '理解想法、规划文案与动作' : '定妆、静态表情与动画帧'}
+                </small>
               </div>
-              {busy.startsWith(kind + '-smoke') && (
-                <p className="field-note" role="status">
-                  模型正在处理。
-                  <button
-                    className="button small secondary"
-                    onClick={() => pending.current?.abort()}
-                  >
-                    取消请求
-                  </button>
-                </p>
-              )}
-              {testResults[kind] && (
-                <p className="field-note" role="status">
-                  {testResults[kind]}
-                </p>
-              )}
-              {result?.kind === 'chat' && (
-                <div className="smoke-result" role="status">
-                  <strong>
-                    {result.plan.name} · {result.plan.count} 张
-                  </strong>
-                  <span>{result.plan.stickers.map((item) => item.label).join('、')}</span>
-                </div>
-              )}
-              {result?.kind === 'image' && (
-                <div className="smoke-result" role="status">
-                  <img
-                    src={result.preview}
-                    width={120}
-                    height={120}
-                    alt="模型试跑返回的表情"
-                    className="checkerboard"
-                  />
-                  <span>{result.withReference ? '参考图生图' : '文生图'} · 240 × 240 PNG</span>
-                  <a
-                    className="button small secondary"
-                    href={result.preview}
-                    download="model-test.png"
-                  >
-                    下载测试图
-                  </a>
-                </div>
-              )}
-            </section>
-          )
-        })}
+            </header>
+            {providerFields(kind)}
+          </section>
+        ))}
       </div>
+      <details className="advanced-settings vision-settings">
+        <summary>
+          <ScanEye aria-hidden="true" size={17} />
+          视觉质检模型 · 可选
+          <ChevronDown aria-hidden="true" size={16} />
+        </summary>
+        <div className="advanced-content">
+          <p className="field-note">
+            请选择支持图片输入的多模态模型。质检时会把待检图片发送到这个地址。连接测试只检查模型列表。
+          </p>
+          <div className="provider-grid">
+            <div>{providerFields('vision')}</div>
+            <div>
+              {protocolOptions('vision')}
+              <div className="check-list">{structuredOutput('vision')}</div>
+              <label className="field">
+                视觉质检附加参数（JSON）
+                <textarea
+                  rows={3}
+                  className="code-input"
+                  {...fieldProps('vision.extraBody')}
+                  value={draft.vision.extraBody}
+                  onChange={(event) => change('vision', 'extraBody', event.target.value)}
+                  spellCheck={false}
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+      </details>
+      <details className="advanced-settings model-pricing" ref={priceBox}>
+        <summary>
+          <Coins aria-hidden="true" size={17} />
+          调用单价 · 可选
+          <ChevronDown aria-hidden="true" size={16} />
+        </summary>
+        <div className="advanced-content">
+          <p className="field-note">
+            按每次调用的平均费用填写，最多 6 位小数。免费填
+            0，留空表示单价未知。生图按请求次数计，含原生 GIF。
+          </p>
+          <div className="model-price-fields">
+            <label className="field">
+              计费币种
+              <select
+                {...fieldProps('pricing.currency')}
+                value={draft.pricing.currency}
+                onChange={(event) =>
+                  setDraft({
+                    ...draft,
+                    pricing: {
+                      ...draft.pricing,
+                      currency: event.target.value as Pricing['currency'],
+                    },
+                  })
+                }
+              >
+                <option value="CNY">人民币（¥）</option>
+                <option value="USD">美元（$）</option>
+              </select>
+            </label>
+            {(['chat', 'image', 'vision'] as const).map((kind) => (
+              <label className="field" key={kind}>
+                {settingLabels['pricing.' + kind]}
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  max={1000000}
+                  step="0.000001"
+                  placeholder="未填写"
+                  {...fieldProps('pricing.' + kind)}
+                  value={draft.pricing[kind] ?? ''}
+                  onChange={({ target }) =>
+                    setDraft({
+                      ...draft,
+                      pricing: {
+                        ...draft.pricing,
+                        [kind]: target.value === '' ? null : target.valueAsNumber,
+                      },
+                    })
+                  }
+                />
+              </label>
+            ))}
+          </div>
+        </div>
+      </details>
       <details className="advanced-settings">
         <summary>
           <SlidersHorizontal aria-hidden="true" size={17} />
@@ -479,30 +682,7 @@ export default function SettingsModal({
                 <option value="grid">8 张宫格 · 减少调用</option>
               </select>
             </label>
-            {draft.chat.protocol === 'chat-completions' && (
-              <label className="field">
-                Chat Completions Token 参数
-                <select
-                  {...fieldProps('chat.maxTokensField')}
-                  value={draft.chat.maxTokensField}
-                  onChange={(event) => change('chat', 'maxTokensField', event.target.value)}
-                >
-                  <option value="max_completion_tokens">max_completion_tokens</option>
-                  <option value="max_tokens">max_tokens</option>
-                </select>
-              </label>
-            )}
-            {draft.chat.protocol === 'anthropic' && (
-              <label className="field">
-                Anthropic API 版本
-                <input
-                  {...fieldProps('chat.anthropicVersion')}
-                  value={draft.chat.anthropicVersion}
-                  onChange={(event) => change('chat', 'anthropicVersion', event.target.value)}
-                  placeholder="2026-10-21"
-                />
-              </label>
-            )}
+            {protocolOptions('chat')}
           </div>
           <div className="check-list">
             <label className="checkbox-label">
@@ -523,17 +703,7 @@ export default function SettingsModal({
               />
               请求透明背景（background=transparent）
             </label>
-            {draft.chat.protocol !== 'anthropic' && (
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  {...fieldProps('chat.structuredOutput')}
-                  checked={draft.chat.structuredOutput}
-                  onChange={(event) => change('chat', 'structuredOutput', event.target.checked)}
-                />
-                LLM 支持 JSON 结构化输出
-              </label>
-            )}
+            {structuredOutput('chat')}
           </div>
           <div className="form-row">
             <label className="field">
@@ -576,7 +746,16 @@ export default function SettingsModal({
         <ShieldCheck aria-hidden="true" size={17} />
         <span>已保存的密钥和代理地址仅存于本地服务端，页面只显示是否已配置。</span>
       </div>
-      {conflict && (
+      {conflict && switched && (
+        <div className="error-box" role="alert" tabIndex={-1} ref={conflictBox}>
+          <strong>当前配置已切换为「{conflict.settings.profileName}」。</strong>
+          <p>载入后将放弃此窗口的草稿和密钥输入。</p>
+          <button className="button secondary" onClick={() => resolveConflict(false)}>
+            载入当前配置
+          </button>
+        </div>
+      )}
+      {conflict && !switched && (
         <div className="error-box" role="alert" tabIndex={-1} ref={conflictBox}>
           <strong>设置冲突：其他窗口已更新以下字段</strong>
           <ul>
@@ -586,6 +765,7 @@ export default function SettingsModal({
               </li>
             ))}
           </ul>
+          {currencyConflict && <p>币种不同，三项单价将一起采用所选版本。</p>}
           <p>请选择这些字段使用哪个版本。其他未保存的修改将保留，此处选择后不会立即保存。</p>
           <div className="button-row">
             <button className="button secondary" onClick={() => resolveConflict(false)}>
@@ -603,7 +783,7 @@ export default function SettingsModal({
         </p>
       )}
       {error && (
-        <p className="error-box" role="alert">
+        <p className="error-box" role="alert" tabIndex={-1} ref={errorBox}>
           {error}
         </p>
       )}

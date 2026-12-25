@@ -1,9 +1,11 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
 import { defaultPlan, selectedAppreciationIds } from './specs.mjs'
 import { initialSettings, planSchema, settingsSchema } from './schemas.mjs'
+import { inheritIgnores } from './review-decisions.mjs'
 import {
   migrateImportedCaptions,
   migrateVersions,
@@ -45,6 +47,11 @@ export function* projectAssets(project) {
   yield* project.portraits
   yield* Object.values(project.materials)
   yield* Object.values(project.materialVersions).flat()
+  for (const { asset } of project.repairCandidates ?? []) {
+    yield asset
+    if (asset.storyboard) yield asset.storyboard
+    if (asset.repairSource) yield asset.repairSource.asset
+  }
   for (const state of Object.values(project.stickers)) {
     if (state.thumbnail) yield state.thumbnail.asset
     if (state.repairSource) yield state.repairSource.asset
@@ -215,8 +222,8 @@ export class Store {
       )
       const changed = []
       for (const [group, value] of Object.entries(next)) {
-        if (typeof value !== 'object') {
-          if (value !== this.settings[group]) changed.push(group)
+        if (Array.isArray(value) || typeof value !== 'object') {
+          if (!isDeepStrictEqual(value, this.settings[group])) changed.push(group)
         } else {
           for (const [field, child] of Object.entries(value))
             if (child !== this.settings[group][field]) changed.push(group + '.' + field)
@@ -258,6 +265,7 @@ export class Store {
     wechatMode = false,
     wechatAppreciationIds = [],
     copyFrom,
+    initialize,
   } = {}) {
     const now = new Date().toISOString()
     const plan = copyFrom ? structuredClone(copyFrom.plan) : defaultPlan(count)
@@ -304,6 +312,7 @@ export class Store {
           project.characterLocked = copyFrom.characterLocked
         }
       }
+      if (initialize) await initialize(project)
       await this.saveProject(project)
       await this.updateProjectIndex(project, false)
     } catch (error) {
@@ -364,11 +373,17 @@ export class Store {
       jobs:
         previous?.jobs?.map((job) => ({
           ...job,
+          findings: job.findings?.map((finding) => ({ ...finding })),
           // Legacy interrupted tasks may predate revision checks.
           planRevision: job.planRevision ?? previous.planRevision,
         })) ?? [],
       usage: previous?.usage ?? [],
     }
+    if (snapshot.ignoredFindings)
+      inheritIgnores(
+        project,
+        project.jobs.flatMap((job) => job.findings ?? []),
+      )
     migrateImportedCaptions(project)
     reconcileWechatBanner(project)
     refreshAssetUrls(project)
@@ -511,13 +526,17 @@ export class Store {
         written.add(asset.filename)
         return asset
       },
-      discardUnused: async () => {
-        for (const asset of projectAssets(project)) written.delete(asset.filename)
-        for (const name of written) {
-          if (path.basename(name) !== name) throw new Error('素材文件名无效。')
-          await fs.rm(path.join(this.projectDirectory(project.id), 'assets', name), { force: true })
-        }
-      },
+      discardUnused: () => this.discardUnreferenced(project, written),
+    }
+  }
+
+  async discardUnreferenced(project, filenames) {
+    const unused = new Set(filenames)
+    for (const asset of projectAssets(project)) unused.delete(asset.filename)
+    for (const name of unused) {
+      if (path.basename(name) !== name || !/^[a-z0-9][a-z0-9_.-]*[.](png|gif)$/i.test(name))
+        throw new Error('素材文件名无效。')
+      await fs.rm(path.join(this.projectDirectory(project.id), 'assets', name), { force: true })
     }
   }
 

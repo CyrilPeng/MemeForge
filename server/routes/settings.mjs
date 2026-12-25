@@ -17,7 +17,7 @@ export function registerSettings(app, context) {
   const { store, env, abortOnClose } = context
   function prepareTrial(request, response, next) {
     const { kind } = request.params
-    if (kind !== 'chat' && kind !== 'image')
+    if (kind !== 'chat' && kind !== 'image' && kind !== 'vision')
       return response.status(400).json({ error: '模型类型无效' })
     const settings = mergeSettings(store.settings, store.settingsClock, request.body, kind)
     response.locals.settings = settings
@@ -39,6 +39,7 @@ export function registerSettings(app, context) {
   })
   app.post('/api/settings/smoke/:kind', prepareTrial, async (request, response) => {
     const { kind } = request.params
+    if (kind === 'vision') return response.status(400).json({ error: '请在作品中发起视觉质检。' })
     const { withReference = true } = request.body || {}
     const { settings, redact } = response.locals
     const signal = abortOnClose(response)

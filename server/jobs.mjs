@@ -1,5 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import sharp from 'sharp'
+import { estimateCost } from '../shared/model-cost.mjs'
+import { runSuite } from './suite.mjs'
 import { materialReady } from '../shared/material-readiness.mjs'
 import { acceptsReferenceImages } from '../shared/image-capabilities.mjs'
 import { MATERIAL_SPECS, selectedAppreciationIds } from './specs.mjs'
@@ -19,7 +21,12 @@ import {
 import { saveArtworkSource, saveStaticSticker } from './sticker-assets.mjs'
 import { readStickerArtwork } from './captions.mjs'
 import { generateImage, safeProviderError } from './providers.mjs'
-import { planStickerAnimation, renderStickerGif, supportsStoryboard } from './animation.mjs'
+import {
+  planStickerAnimation,
+  renderStickerGif,
+  supportsStoryboard,
+  suiteDuration,
+} from './animation.mjs'
 import { jobSchema, supportsDrawing, supportsPlanning } from './schemas.mjs'
 import {
   normalizePortrait,
@@ -93,9 +100,43 @@ export function targetsFor(project, parameters) {
   return targets
 }
 
+function materialInputs(project, plan, parameters, item) {
+  const spec = MATERIAL_SPECS.find(({ id }) => id === item.id)
+  const wechat = item.kind === 'materials' || parameters.materialMode === 'wechat'
+  const textOnly = plan.textMode === 'text-only'
+  const compact = ['cover', 'icon'].includes(spec.id)
+  const callsModel = !textOnly && (wechat || (parameters.materialMode === 'ai' && !compact))
+  const stickerReference =
+    wechat && (!spec.wechat.required || (compact && callsModel))
+      ? wechatMaterialReference(project, plan, spec.id)
+      : undefined
+  const textSticker = textOnly ? textMaterialSource(project) : undefined
+  return { spec, wechat, textOnly, compact, callsModel, stickerReference, textSticker }
+}
+
 // Quotes can be recomputed without storing drafts or exposing provider keys/extra parameters.
 // Restarting the service invalidates an open quote, not the saved job or its completed items.
 const quoteKey = randomBytes(32)
+
+function quotedVersions(project, parameters, targets) {
+  return targets.map((target) => {
+    const kind = target.kind ?? parameters.kind
+    if (kind === 'portrait') return project.candidatePortraitId
+    if (kind === 'materials') {
+      const { stickerReference, textSticker } = materialInputs(
+        project,
+        project.plan,
+        parameters,
+        target,
+      )
+      return [project.materials[target.id]?.id, stickerReference?.asset.id ?? textSticker?.id]
+    }
+    // Replacing the still also invalidates its current GIF. Saving a storyboard can
+    // change gifStale without replacing either asset, so bind the versions only.
+    const state = project.stickers[target.id]
+    return [state?.png?.id, state?.gif?.id]
+  })
+}
 
 function executionMode(parameters, batchMode, stickerCount, calls) {
   if (!calls) return '本地处理'
@@ -173,6 +214,7 @@ export function estimateJob(project, parameters, settings, resumeOf) {
           ? '这次只会发送文字描述，不会发送参考图或定妆图，角色外观可能改变。'
           : null
   const estimate = {
+    cost: estimateCost(settings, { chat: planningCalls, image: calls }),
     targets,
     calls,
     materialCalls,
@@ -207,10 +249,11 @@ export function estimateJob(project, parameters, settings, resumeOf) {
         parameters,
         estimate,
         calls ? project.references.map(({ id }) => id) : null,
-        parameters.kind === 'gif' ? targets.map(({ id }) => project.stickers[id]?.png?.id) : null,
+        quotedVersions(project, parameters, targets),
         calls || planningCalls ? settings.proxyUrl : null,
         calls ? settings.image : null,
         planningCalls ? settings.chat : null,
+        calls || planningCalls ? settings.pricing : null,
         native ? imageEndpoint : null,
       ]),
     )
@@ -289,7 +332,11 @@ export class JobRunner {
     this.queue = []
     this.controllers = new Map()
     this.pendingWrites = new Map()
-    this.running = false
+    this.runningLanes = new Set()
+  }
+
+  get running() {
+    return this.runningLanes.size > 0
   }
 
   async create(project, parameters, { estimateId, resumeOf } = {}) {
@@ -317,6 +364,10 @@ export class JobRunner {
       })
     if ((estimate.calls || estimate.planningCalls) && estimateId === undefined)
       throw new EstimateConflict(estimate, true)
+    return this.enqueue(project, parameters, settings, estimate, { estimateId, resumeOf })
+  }
+
+  async enqueue(project, parameters, settings, estimate, { estimateId, resumeOf } = {}) {
     const job = {
       id: randomUUID(),
       projectId: project.id,
@@ -338,7 +389,11 @@ export class JobRunner {
       createdAt: new Date().toISOString(),
     }
     const controller = new AbortController()
+    // A provider's Retry-After can be minutes long. Keep local jobs in other
+    // projects moving, while serializing all jobs that may call a provider.
+    const lane = job.estimatedCalls === 0 ? 'local' : 'model'
     const context = {
+      lane,
       project,
       writer: this.store.jobAssetWriter(project),
       job,
@@ -346,6 +401,7 @@ export class JobRunner {
       plan: structuredClone(project.plan),
       portrait: this.store.activePortrait(project),
       references: [...project.references],
+      ...(parameters.kind === 'suite' && { suite: estimate }),
       controller,
     }
     project.jobs.unshift(job)
@@ -361,9 +417,10 @@ export class JobRunner {
     } finally {
       this.pendingWrites.delete(job.id)
     }
+    if (controller.signal.aborted) return job
     this.queue.push(context)
     setImmediate(() => {
-      void this.drain()
+      void this.drain(lane)
     })
     return job
   }
@@ -373,6 +430,8 @@ export class JobRunner {
     const job = project.jobs[index]
     if (!job?.interrupted)
       throw Object.assign(new Error('找不到可续跑的中断任务。'), { status: 404 })
+    if (job.kind === 'suite')
+      throw Object.assign(new Error('请在整套创作中重新核对剩余任务。'), { status: 409 })
     const existing = project.jobs.find((candidate) => candidate.resumeOf === id)
     if (existing) return { existing }
     if (
@@ -385,7 +444,8 @@ export class JobRunner {
     const completed = new Set()
     for (const later of project.jobs.slice(0, index))
       for (const item of later.items)
-        if (item.status === 'completed') completed.add((item.kind || later.kind) + ':' + item.id)
+        if (item.status === 'completed')
+          completed.add((item.phase || item.kind || later.kind) + ':' + item.id)
     const pending = job.items.filter(
       (item) =>
         item.status !== 'completed' && !completed.has((item.kind || job.kind) + ':' + item.id),
@@ -425,14 +485,17 @@ export class JobRunner {
     if (!job) throw Object.assign(new Error('找不到任务'), { status: 404 })
     if (!['queued', 'running'].includes(job.status)) return job
     // Once all results have been accepted, a late cancel cannot undo them.
-    if (job.progress === job.total) return job
-    this.controllers.get(id)?.abort()
+    const controller = this.controllers.get(id)
+    if (job.progress === job.total || !controller || controller.signal.aborted) return job
+    controller.abort()
     if (job.status === 'queued') {
-      job.status = 'cancelled'
+      const index = this.queue.findIndex((context) => context.job.id === id)
+      if (index >= 0) this.queue.splice(index, 1)
       for (const item of job.items) item.status = 'cancelled'
-      job.finishedAt = new Date().toISOString()
+      await this.finish(project, job, 'cancelled')
+      return job
     }
-    job.cancelling = job.status === 'running'
+    job.cancelling = true
     await this.store.saveProject(project)
     return job
   }
@@ -443,16 +506,33 @@ export class JobRunner {
     })
   }
 
-  async drain() {
-    if (this.running) return
-    this.running = true
+  // Publish the terminal status and its revision together. A client seeing a
+  // finished job can immediately request a quote or edit the project.
+  async finish(project, job, status) {
+    this.controllers.delete(job.id)
+    const finished = { ...job, status, finishedAt: new Date().toISOString(), cancelling: false }
+    const snapshot = { ...project, jobs: project.jobs.map((j) => (j === job ? finished : j)) }
     try {
-      while (this.queue.length) {
-        const context = this.queue.shift()
-        if (context.controller.signal.aborted) {
-          this.controllers.delete(context.job.id)
-          continue
-        }
+      await this.store.saveProject(snapshot)
+    } catch (error) {
+      Object.assign(job, finished, {
+        status: 'failed',
+        error: '未能保存任务结果，请检查本地数据目录。',
+      })
+      throw error
+    }
+    Object.assign(job, finished)
+    Object.assign(project, { ...snapshot, jobs: project.jobs })
+  }
+
+  async drain(lane) {
+    if (this.runningLanes.has(lane)) return
+    this.runningLanes.add(lane)
+    try {
+      while (true) {
+        const index = this.queue.findIndex((context) => context.lane === lane)
+        if (index < 0) return
+        const [context] = this.queue.splice(index, 1)
         try {
           await this.execute(context)
         } catch (error) {
@@ -467,47 +547,49 @@ export class JobRunner {
         }
       }
     } finally {
-      this.running = false
+      this.runningLanes.delete(lane)
     }
   }
 
   async execute(context) {
     const { project, job, settings, controller } = context
+    let status = 'failed'
     job.status = 'running'
     job.startedAt = new Date().toISOString()
     try {
       await this.store.saveProject(project)
-      const primaryItems = job.items.filter((item) => item.kind !== 'materials')
-      if (
-        job.kind === 'stickers' &&
-        settings.image.batchMode === 'grid' &&
-        context.plan.textMode !== 'text-only' &&
-        primaryItems.length > 1
-      )
-        await this.runGrids(context, primaryItems)
-      else await this.runItems(context, primaryItems)
-      await this.runItems(
-        context,
-        job.items.filter((item) => item.kind === 'materials'),
-      )
-      job.status = job.succeeded === job.total ? 'completed' : job.succeeded ? 'partial' : 'failed'
-      if (job.status === 'failed')
+      if (job.kind === 'suite') await runSuite(this, context)
+      else {
+        const primaryItems = job.items.filter((item) => item.kind !== 'materials')
+        if (
+          job.kind === 'stickers' &&
+          settings.image.batchMode === 'grid' &&
+          context.plan.textMode !== 'text-only' &&
+          primaryItems.length > 1
+        )
+          await this.runGrids(context, primaryItems)
+        else await this.runItems(context, primaryItems)
+        await this.runItems(
+          context,
+          job.items.filter((item) => item.kind === 'materials'),
+        )
+      }
+      controller.signal.throwIfAborted()
+      status = job.succeeded === job.total ? 'completed' : job.succeeded ? 'partial' : 'failed'
+      if (status === 'failed')
         job.error = job.items.find((item) => item.error)?.error || '生成失败，可以重新尝试。'
     } catch (error) {
       if (controller.signal.aborted)
         await context.writer
           .discardUnused()
           .catch(() => console.error('未能清理已取消任务的未采用素材。'))
-      job.status = controller.signal.aborted ? 'cancelled' : 'failed'
+      status = controller.signal.aborted ? 'cancelled' : 'failed'
       job.error = safeProviderError(error, settings)
       for (const item of job.items)
         if (['running', 'queued'].includes(item.status))
           item.status = controller.signal.aborted ? 'cancelled' : 'failed'
     } finally {
-      job.finishedAt = new Date().toISOString()
-      job.cancelling = false
-      this.controllers.delete(job.id)
-      await this.store.saveProject(project)
+      await this.finish(project, job, status)
     }
   }
 
@@ -518,7 +600,8 @@ export class JobRunner {
       item.status = 'running'
       this.touch(project)
       try {
-        await this.runItem(context, item)
+        if (context.drawing) await context.drawing.run([item], () => this.runItem(context, item))
+        else await this.runItem(context, item)
         item.status = 'completed'
         job.succeeded++
       } catch (error) {
@@ -550,11 +633,13 @@ export class JobRunner {
       references,
       opaque,
       signal: context.controller.signal,
-      onUsage: async (record) => {
-        context.project.usage.unshift({ ...record, id: randomUUID(), jobId: context.job.id })
-        context.job.calls++
-        this.touch(context.project)
-      },
+      onUsage:
+        context.onUsage ??
+        (async (record) => {
+          context.project.usage.unshift({ ...record, id: randomUUID(), jobId: context.job.id })
+          context.job.calls++
+          this.touch(context.project)
+        }),
     })
   }
 
@@ -586,9 +671,9 @@ export class JobRunner {
   async runItem(context, item) {
     const { project, plan, settings, job } = context
     const parameters = job.parameters
-    if (job.kind === 'materials' || item.kind === 'materials')
-      return this.runMaterial(context, item)
-    if (job.kind === 'portrait') {
+    const kind = item.phase || job.kind
+    if (kind === 'materials' || item.kind === 'materials') return this.runMaterial(context, item)
+    if (kind === 'portrait') {
       const prompt = `Original character design for a consistent sticker pack. ${plan.character}. ${plan.style}. ${parameters.note}. Full body, one character only, readable expressive face, iconic silhouette, centered, transparent background or pure white. No text, no watermark, no character sheet.`
       const source = await this.image(context, prompt, '角色定妆', await this.references(context))
       const png = await normalizePortrait(source)
@@ -601,7 +686,7 @@ export class JobRunner {
       project.portraits.push(asset)
       project.candidatePortraitId = asset.id
     }
-    if (job.kind === 'stickers') {
+    if (kind === 'stickers') {
       const sticker = plan.stickers.find((candidate) => candidate.id === item.id)
       const source =
         plan.textMode === 'text-only'
@@ -614,7 +699,7 @@ export class JobRunner {
             )
       await this.saveSticker(context, item, source)
     }
-    if (job.kind === 'gif') {
+    if (kind === 'gif') {
       const sticker = plan.stickers.find((candidate) => candidate.id === item.id)
       const sourcePng = project.stickers[item.id].png
       const source = await readStickerArtwork(this.store, project, sourcePng)
@@ -649,10 +734,14 @@ export class JobRunner {
         storyboard,
       } = await renderStickerGif({
         source,
-        options: parameters,
+        options:
+          item.phase === 'gif'
+            ? { ...parameters, duration: suiteDuration(sticker, parameters.duration) }
+            : parameters,
         settings,
         signal,
         prompt: this.artPrompt(plan, sticker, parameters.action || parameters.note),
+        inset: context.compositionFixes?.has(item.id),
         label: `GIF ${item.label}`,
         animation,
         references: ['ai', 'storyboard'].includes(parameters.gifMode)
@@ -683,8 +772,9 @@ export class JobRunner {
       }
       signal.throwIfAborted()
       if (
-        designsAction &&
-        animationSignature(sticker.animation) !== animationSignature(animation)
+        (designsAction || item.phase === 'gif') &&
+        animationSignature(project.plan.stickers.find(({ id }) => id === item.id).animation) !==
+          animationSignature(animation)
       ) {
         project.plan.stickers.find(({ id }) => id === item.id).animation = animation
         project.planRevision++
@@ -698,18 +788,9 @@ export class JobRunner {
 
   async runMaterial(context, item) {
     const { project, plan, settings, job, portrait, controller } = context
-    const spec = MATERIAL_SPECS.find(({ id }) => id === item.id)
-    const wechat = item.kind === 'materials' || job.parameters.materialMode === 'wechat'
-    const appreciation = wechat && !spec.wechat.required
-    const compact = wechat && ['cover', 'icon'].includes(spec.id)
-    const textOnly = plan.textMode === 'text-only'
-    const textSticker = textOnly ? textMaterialSource(project) : undefined
+    const { spec, wechat, textOnly, compact, callsModel, stickerReference, textSticker } =
+      materialInputs(project, plan, job.parameters, item)
     if (textOnly && !textSticker) throw new Error('请先生成至少一张有效的纯文字表情。')
-    const callsModel =
-      !textOnly &&
-      (wechat || (job.parameters.materialMode === 'ai' && !['cover', 'icon'].includes(spec.id)))
-    const stickerReference =
-      (appreciation || (compact && callsModel)) && wechatMaterialReference(project, plan, spec.id)
     const stickerSource =
       stickerReference &&
       (!callsModel || acceptsReferenceImages(settings.image)) &&
@@ -790,25 +871,31 @@ export class JobRunner {
     rememberMaterial(project, spec.id, asset)
   }
 
+  async saveGridCell(context, item, artwork, asset, cell) {
+    try {
+      const bytes = await cropArtwork(artwork.bytes, cell.crop)
+      await this.saveSticker(context, item, bytes, { asset, ...cell })
+    } catch (error) {
+      if (!context.drawing) throw error
+      await context.drawing.retry([item], error, () => this.runItem(context, item))
+    }
+  }
+
   async runGrids(context, items) {
-    const { job, plan, project, controller } = context
+    const { job, plan, project, controller, drawing } = context
     const references = await this.references(context)
     for (let offset = 0; offset < items.length; offset += 8) {
       controller.signal.throwIfAborted()
       const group = items.slice(offset, offset + 8)
+      if (group.length === 1) {
+        await this.runItems(context, group)
+        continue
+      }
       group.forEach((item) => {
         item.status = 'running'
       })
       this.touch(project)
       try {
-        if (group.length === 1) {
-          await this.runItem(context, group[0])
-          group[0].status = 'completed'
-          job.succeeded++
-          job.progress++
-          await this.store.saveProject(project)
-          continue
-        }
         const columns = Math.ceil(group.length / 2)
         const rows = Math.ceil(group.length / columns)
         const directions = group
@@ -818,14 +905,19 @@ export class JobRunner {
           })
           .join('\n')
         const prompt = `Draw one landscape sprite sheet with exactly ${columns} equal columns and ${rows} equal rows, ${group.length} characters in row-major order. Character: ${plan.character}. Style: ${plan.style}. Keep each individual pose centered and small enough to leave at least 15% whitespace on all 4 sides of its cell. Keep the rows and columns aligned over the entire canvas, including the canvas borders. Pure white background, no backdrop, shadows, visible grid lines, letters, numbers or watermark. Leave unused cells blank.\n${directions}\n${job.parameters.note}`
-        const source = await this.image(
-          context,
-          prompt,
-          `静态宫格 ${offset + 1}–${offset + group.length}`,
-          references,
-        )
-        const artwork = await prepareArtwork(source)
-        const cells = gridCells(artwork, group.length, columns)
+        const requestSheet = async () => {
+          const source = await this.image(
+            context,
+            prompt,
+            `静态宫格 ${offset + 1}–${offset + group.length}`,
+            references,
+          )
+          const artwork = await prepareArtwork(source)
+          return { artwork, cells: gridCells(artwork, group.length, columns) }
+        }
+        const { artwork, cells } = drawing
+          ? await drawing.run(group, requestSheet)
+          : await requestSheet()
         const asset = await saveArtworkSource(
           context.writer,
           project.id,
@@ -834,10 +926,8 @@ export class JobRunner {
         )
         for (const [index, item] of group.entries()) {
           controller.signal.throwIfAborted()
-          const cell = cells[index]
           try {
-            const bytes = await cropArtwork(artwork.bytes, cell.crop)
-            await this.saveSticker(context, item, bytes, { asset, ...cell })
+            await this.saveGridCell(context, item, artwork, asset, cells[index])
             item.status = 'completed'
             job.succeeded++
           } catch (error) {

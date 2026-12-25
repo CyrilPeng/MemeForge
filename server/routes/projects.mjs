@@ -25,6 +25,12 @@ import {
   PROJECT_BACKUP_MANIFEST,
 } from '../project-backup.mjs'
 import { importStickerArchive } from '../project-import.mjs'
+import { seriesPlan, seriesPrompt } from '../characters.mjs'
+import {
+  matchesSettingsVersion,
+  settingsChanged,
+  settingsVersionSchema,
+} from '../settings-version.mjs'
 
 const captionPreferencesBody = z.object({
   stickerId: z
@@ -93,7 +99,10 @@ export function registerProjects(app, context) {
   })
   app.get('/api/projects/:id/progress', (request, response) => {
     const project = store.getProject(request.params.id)
-    response.json({ revision: project.revision, chatting: chatting.has(project.id) })
+    const activeJobId = project.jobs.find(
+      (job) => job.status === 'running' || job.status === 'queued',
+    )?.id
+    response.json({ revision: project.revision, chatting: chatting.has(project.id), activeJobId })
   })
   app.post(
     '/api/project-backups',
@@ -228,6 +237,9 @@ export function registerProjects(app, context) {
     const stickers = project.plan.stickers.filter(({ id }) => ids.has(id))
     if (stickers.length !== ids.size)
       return response.status(400).json({ error: '找不到要设计的表情。' })
+    const version = settingsVersionSchema.parse(request.body.settingsVersion)
+    if (version && !matchesSettingsVersion(version, store.settingsClock))
+      return response.status(409).json({ error: settingsChanged })
     const settings = structuredClone(store.settings)
     if (!supportsPlanning(settings))
       return response.status(400).json({ error: '自动设计需要在「模型连接」配置 LLM。' })
@@ -286,9 +298,24 @@ export function registerProjects(app, context) {
   app.post('/api/projects/:id/chat', async (request, response) => {
     const project = store.getProject(request.params.id)
     ensureIdle(project)
-    const { message } = z
-      .object({ message: z.string().trim().min(1).max(3000) })
+    const { message, seriesDraft, revision, settingsVersion } = z
+      .object({
+        message: z.string().trim().min(1).max(3000),
+        seriesDraft: z.boolean().default(false),
+        revision: z.number().int().nonnegative().optional(),
+        settingsVersion: settingsVersionSchema,
+      })
       .parse(request.body)
+    const series =
+      project.series && project.characterLocked && project.plan.textMode !== 'text-only'
+    const portrait = store.activePortrait(project)
+    if (seriesDraft && (!series || !portrait || project.planDraft || project.revision !== revision))
+      return response.status(409).json({ error: '作品或定妆已更新，请核对当前清单。', project })
+    if (
+      (seriesDraft || settingsVersion) &&
+      !matchesSettingsVersion(settingsVersion, store.settingsClock)
+    )
+      return response.status(409).json({ error: settingsChanged, project })
     const settings = structuredClone(store.settings)
     if (!supportsPlanning(settings))
       return response.status(400).json({ error: '请在「模型连接」配置 LLM 后开始规划。' })
@@ -313,12 +340,13 @@ export function registerProjects(app, context) {
       Object.assign(project, updated)
       userSaved = true
       const references = []
+      if (seriesDraft) references.push({ bytes: await store.readAsset(project.id, portrait) })
       for (const asset of project.references)
         references.push({ bytes: await store.readAsset(project.id, asset) })
       const result = await planWithProvider({
         settings,
         project: { ...project, messages: history },
-        message,
+        message: series ? seriesPrompt(project, message) : message,
         references,
         signal: controller.signal,
         onUsage: async (record) => {
@@ -326,15 +354,20 @@ export function registerProjects(app, context) {
           await store.saveProject(project)
         },
       })
-      project.messages.push({
+      const proposal = series ? seriesPlan(project, result, seriesDraft) : result.plan
+      const answer = {
         id: randomUUID(),
         role: 'assistant',
         content: result.reply,
-        proposal: result.plan,
+        proposal: seriesDraft ? undefined : (proposal ?? undefined),
         warning: result.warning,
         createdAt: new Date().toISOString(),
-      })
-      await store.saveProject(project)
+      }
+      const completed = { ...project, messages: [...project.messages, answer] }
+      if (seriesDraft && proposal)
+        completed.planDraft = { id: randomUUID(), revision: project.planRevision, plan: proposal }
+      await store.saveProject(completed)
+      Object.assign(project, completed)
       response.json(project)
     } catch (error) {
       if (!userSaved) throw error
@@ -363,16 +396,21 @@ export function registerProjects(app, context) {
       portraitId || (locked && project.candidatePortraitId) || project.selectedPortraitId
     if (!project.portraits.some((asset) => asset.id === selected))
       return response.status(400).json({ error: '请先生成角色定妆图。' })
-    if (locked) {
-      project.selectedPortraitId = selected
-      project.candidatePortraitId = null
-      reconcileVersions(project)
-    } else if (selected !== project.selectedPortraitId) {
+    if (!locked && selected !== project.selectedPortraitId) {
       return response.status(400).json({ error: '只能解除当前使用中的定妆。' })
     }
-    project.characterLocked = locked
-    await store.saveProject(project)
-    response.json(project)
+    await editProject(project, async () => {
+      const updated = structuredClone(project)
+      if (locked) {
+        updated.selectedPortraitId = selected
+        updated.candidatePortraitId = null
+        reconcileVersions(updated)
+      }
+      updated.characterLocked = locked
+      await store.saveProject(updated)
+      Object.assign(project, updated)
+      response.json(project)
+    })
   })
   app.post('/api/projects/:id/references', async (request, response) => {
     const project = store.getProject(request.params.id)
@@ -387,17 +425,30 @@ export function registerProjects(app, context) {
         .resize(1024, 1024, { fit: 'inside', withoutEnlargement: true })
         .png()
         .toBuffer()
-      project.references.push(await store.asset(project.id, 'reference.png', normalized))
-      await store.saveProject(project)
+      const writer = store.jobAssetWriter(project)
+      const reference = await writer.asset(project.id, 'reference.png', normalized)
+      const updated = { ...project, references: [...project.references, reference] }
+      try {
+        await store.saveProject(updated)
+        Object.assign(project, updated)
+      } catch (error) {
+        await writer.discardUnused()
+        throw error
+      }
       response.json(project)
     })
   })
   app.delete('/api/projects/:id/references/:assetId', async (request, response) => {
     const project = store.getProject(request.params.id)
-    ensureIdle(project)
-    project.references = project.references.filter((asset) => asset.id !== request.params.assetId)
-    await store.saveProject(project)
-    response.json(project)
+    await editProject(project, async () => {
+      const updated = {
+        ...project,
+        references: project.references.filter((asset) => asset.id !== request.params.assetId),
+      }
+      await store.saveProject(updated)
+      Object.assign(project, updated)
+      response.json(project)
+    })
   })
   app.put('/api/projects/:id/captions', async (request, response) => {
     const project = store.getProject(request.params.id)

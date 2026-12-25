@@ -41,7 +41,7 @@ export function safeProviderError(error, settings) {
       ? '模型响应超时，可在模型连接中增加超时时间。'
       : error?.message || '模型调用失败'
   if (error?.name === 'AbortError') message = '任务已取消'
-  for (const kind of ['chat', 'image']) {
+  for (const kind of ['chat', 'image', 'vision']) {
     const key = settings?.[kind]?.apiKey
     if (key) message = message.split(key).join('[已隐藏密钥]')
   }
@@ -67,10 +67,21 @@ function usageRecord(body, kind, model, label, status) {
   }
 }
 
+function retryAfterMs(value) {
+  if (!value) return 0
+  if (/^\d+(?:\.\d+)?$/.test(value)) {
+    const ms = Math.ceil(Number(value) * 1000)
+    return Number.isSafeInteger(ms) ? ms : 0
+  }
+  const date = Date.parse(value)
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : 0
+}
+
 async function requestJson(
   url,
   { settings, provider, body, signal, kind, label, onUsage, form = false, method = 'POST' },
 ) {
+  signal?.throwIfAborted()
   if (!provider.apiKey && !isLoopbackUrl(url))
     throw Object.assign(
       new Error(
@@ -88,9 +99,10 @@ async function requestJson(
       : provider.apiKey
         ? { Authorization: `Bearer ${provider.apiKey}` }
         : {}
+  const network = networkOptions(url, settings, signal)
   try {
     response = await httpFetch(url, {
-      ...networkOptions(url, settings, signal),
+      ...network,
       // Never replay model payloads or custom authentication headers at a redirected URL.
       redirect: 'error',
       method,
@@ -101,10 +113,12 @@ async function requestJson(
       ...(method === 'GET' ? {} : { body: form ? body : JSON.stringify(body) }),
     })
     const contentType = response.headers.get('content-type') || ''
-    if (!contentType.includes('json'))
+    if (!contentType.includes('json')) {
+      await response.body?.cancel()
       throw new Error(
         `接口返回了 ${response.status} ${contentType || '未知格式'}，请检查基础地址和接口协议。`,
       )
+    }
     // JSON 响应也设上限，避免异常接口返回无限内容。
     const text = await boundedBody(response, 40 * 1024 * 1024)
     result = JSON.parse(text.toString('utf8'))
@@ -114,7 +128,19 @@ async function requestJson(
       )
     return result
   } catch (error) {
-    throw new Error(safeProviderError(error, settings), { cause: error })
+    signal?.throwIfAborted()
+    const cause = network.signal.aborted ? network.signal.reason : error
+    const message =
+      response && !response.ok && !result
+        ? `接口返回 ${response.status}，请求失败。`
+        : safeProviderError(cause, settings)
+    const failure = new Error(message, { cause })
+    // Keep transport metadata separate from user-visible text and application HTTP status.
+    failure.providerStatus = response?.status || 0
+    failure.providerCode = result?.error?.code ?? result?.code
+    failure.providerType = result?.error?.type ?? result?.type
+    failure.retryAfterMs = retryAfterMs(response?.headers.get('retry-after'))
+    throw failure
   } finally {
     if (onUsage)
       await onUsage(usageRecord(result, kind, provider.model, label, response?.status || 0))
@@ -193,7 +219,7 @@ async function requestAnimationBatch({ settings, plan, batch, action, signal, on
       {
         role: 'system',
         content:
-          '给每张聊天表情单独设计一个能体现文案的循环动作，优先遵循用户明确指定的动作。四个节点依次是起手 start、动作 action、最清楚的一拍 peak、衔接首格 loop。每个节点用一两句中文写清哪只爪、哪个五官或哪个道具如何变化。镜头固定，留有动作空间，保持同一角色、服饰和道具。避免让整张图平移、缩放或摇摆。每张表情用自己的动作，只输出 JSON 对象，键为原表情 ID，值为含 start、action、peak、loop 四个字符串的对象。',
+          '给每张聊天表情单独设计一个能体现文案的循环动作，优先遵循用户明确指定的动作。四个节点依次是起手 start、动作 action、最清楚的一拍 peak、衔接首格 loop。每个节点用一两句中文写清哪只爪、哪个五官或哪个道具如何变化。镜头固定，留有动作空间，保持同一角色、服饰和道具。避免让整张图平移、缩放或摇摆。小动作也应在缩略图中看得出位移和形变，不依赖动线。除非明确要求眨单眼，双眼同步开合。每张表情用自己的动作，只输出 JSON 对象，键为原表情 ID，值为含 start、action、peak、loop 四个字符串及节奏建议 pace 的对象。pace 按动作选 brisk（奔跑、打颤）、normal（普通手势）、gentle（安慰、递物）、slow（睡觉、呼吸），只用这四个英文标识之一。',
       },
       {
         role: 'user',
@@ -250,7 +276,7 @@ export async function designStickerAnimations({ stickers, onDrafts, ...context }
   return designs
 }
 
-async function chatContent({ settings, messages, signal, label, onUsage }) {
+export async function chatContent({ settings, messages, signal, label, onUsage }) {
   const provider = settings.chat
   if (!provider.baseUrl || !provider.model)
     throw Object.assign(new Error('请在「模型连接」填写 LLM 的基础地址和模型名称。'), {

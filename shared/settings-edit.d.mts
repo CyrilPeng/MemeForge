@@ -1,15 +1,19 @@
 import type { Settings } from '../src/types'
+import type { ModelKind } from './model-cost.mjs'
 
-type Kind = 'chat' | 'image'
+export type ProfileAction =
+  | { type: 'create'; name: string }
+  | { type: 'switch' | 'delete'; id: string }
 export type SettingsConflict = { fields: string[]; settings: Settings }
 type KeyAction =
   | { action: 'replace'; origin: string; value: string }
   | { action: 'clear'; origin: string }
 export const settingLabels: Readonly<Record<string, string>>
+export function pricingGuards(changes: Record<string, unknown>): string[]
 export function settingValue(
   settings: Settings,
   path: string,
-): string | number | boolean | undefined
+): string | number | boolean | null | undefined
 export function serviceOrigin(value: string): string
 export function settingsRequest(
   method: 'PUT' | 'POST',
@@ -20,11 +24,11 @@ export function settingsUpdate(
   base: Settings,
   draft: Settings,
   clears: string[],
-  onlyKind?: Kind,
+  onlyKind?: ModelKind,
 ): {
   baseVersion: Settings['version']
-  changes: Record<string, string | boolean | number>
-  keyActions: Partial<Record<Kind, KeyAction>>
+  changes: Record<string, string | boolean | number | null>
+  keyActions: Partial<Record<ModelKind, KeyAction>>
 }
 export function draftConflict(
   base: Settings,

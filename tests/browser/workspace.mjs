@@ -3,12 +3,22 @@ import { access } from 'node:fs/promises'
 import { fixture, isolated, scope } from './fixture.mjs'
 import { workspaceCases } from './workspace-cases.mjs'
 import { interfaceCases } from './interface-cases.mjs'
+import { suiteReview } from './suite-review.mjs'
+import { suiteRepairs } from './suite-repairs.mjs'
+import { directRepair } from './direct-repair.mjs'
+import { identityScores } from './identity-scores.mjs'
+import { gifTiming } from './gif-timing.mjs'
 
 import { captionMerge, exportRevision, singleDownloadRevision } from './export-case.mjs'
 
 const cases = {
   ...workspaceCases,
   ...interfaceCases,
+  'suite-review': suiteReview,
+  'suite-repairs': suiteRepairs,
+  'direct-repair': directRepair,
+  'identity-scores': identityScores,
+  'gif-timing': gifTiming,
   'export-revision': exportRevision,
   'single-download-revision': singleDownloadRevision,
   'caption-merge': captionMerge,

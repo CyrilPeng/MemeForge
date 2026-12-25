@@ -1,7 +1,7 @@
 import { ANIMATION_BEATS } from './constants'
 import type { AnimationDesign } from './types'
 
-type Beat = keyof AnimationDesign
+type Beat = (typeof ANIMATION_BEATS)[number][0]
 type BeatEdits = Partial<Record<Beat, { base: string; value: string }>>
 export type StoryboardEdits = Record<string, BeatEdits>
 

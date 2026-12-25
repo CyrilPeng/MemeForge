@@ -12,6 +12,8 @@ import {
   wechatAppreciationIdsSchema,
 } from './schemas.mjs'
 import { MATERIAL_SPECS } from './specs.mjs'
+import { suiteSchema } from './suite-plan.mjs'
+import { findingSchema, identitySchema } from './visual-review.mjs'
 import { projectAssets } from './store.mjs'
 
 export const PROJECT_BACKUP_LIMIT = 256 * 1024 * 1024
@@ -74,11 +76,43 @@ const asset = assetFile.extend({
   artworkInfo: z.object({ opaque: z.boolean(), fingerprint: z.string().max(400) }).optional(),
   repairSource: repair.nullish(),
 })
+const repairMethod = z.enum(['frame', 'still', 'storyboard', 'material'])
+const candidate = z
+  .object({
+    id,
+    originalId: id,
+    portraitId: id,
+    jobId: id,
+    custom: z.literal(true).optional(),
+    sourceAnimation: animationSchema.nullish(),
+    reportId: id.optional(),
+    findingKey: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/u)
+      .optional(),
+    warnings: z
+      .array(findingSchema.pick({ frame: true, code: true, confidence: true, message: true }))
+      .max(3)
+      .optional(),
+    format: z.enum(['gif', 'png', 'material']),
+    method: repairMethod,
+    asset,
+    frame: z.number().int().min(1).max(60).optional(),
+    message: z.string().max(500),
+  })
+  .refine((item) =>
+    item.custom ? !item.reportId && !item.findingKey : Boolean(item.reportId && item.findingKey),
+  )
 const target = z.object({
   id,
   label: z.string(),
   status: z.enum(['queued', 'running', 'completed', 'failed', 'cancelled']),
   kind: z.literal('materials').optional(),
+  phase: z
+    .enum(['plan', 'portrait', 'stickers', 'design', 'gif', 'materials', 'review', 'repair'])
+    .optional(),
+  findingIndex: integer.optional(),
+  method: repairMethod.optional(),
   error: z.string().optional(),
   detail: z.string().optional(),
 })
@@ -110,6 +144,8 @@ export const projectSnapshotSchema = z.object({
   ),
   materials: z.partialRecord(materialId, asset),
   materialVersions: z.partialRecord(materialId, z.array(asset)).default({}),
+  repairCandidates: z.array(candidate).optional(),
+  ignoredFindings: z.array(z.string().regex(/^[0-9a-f]{64}$/u)).optional(),
   messages: z.array(
     z.object({
       id,
@@ -125,8 +161,10 @@ export const projectSnapshotSchema = z.object({
   jobs: z.array(
     z.object({
       id,
-      kind: z.enum(['portrait', 'stickers', 'gif', 'materials']),
-      parameters: jobSchema,
+      kind: z.enum(['portrait', 'stickers', 'gif', 'materials', 'suite']),
+      parameters: z.union([jobSchema, suiteSchema.required({ kind: true })]),
+      findings: z.array(findingSchema).optional(),
+      identities: z.array(identitySchema).optional(),
       status: z.enum(['completed', 'partial', 'failed', 'cancelled']),
       total: integer,
       progress: integer,

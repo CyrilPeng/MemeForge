@@ -1,0 +1,150 @@
+.gif-timeline {
+  position: relative;
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  overscroll-behavior-x: contain;
+}
+
+.gif-timeline button {
+  display: grid;
+  flex: 0 0 70px;
+  justify-items: center;
+  padding: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+}
+
+.gif-timeline button:hover,
+.gif-timeline button[aria-pressed='true'] {
+  background: var(--primary-light);
+  border-color: var(--primary);
+  color: var(--primary-hover);
+}
+
+.gif-timeline button[aria-pressed='true'],
+.gif-neighbors [aria-current] img {
+  box-shadow: inset 0 0 0 1px var(--primary);
+}
+
+.gif-review .gif-neighbors {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+
+.gif-playback-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gif-playback-bar .text-button {
+  margin-left: auto;
+}
+
+.gif-review .gif-speed {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  width: 100%;
+  margin: 8px 0 12px;
+}
+
+.gif-review .gif-speed > button {
+  min-width: 0;
+  padding-inline: 0;
+}
+
+.gif-playback {
+  margin: 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gif-playback canvas {
+  display: block;
+  width: min(100%, 180px);
+  height: auto;
+  margin: 0 auto 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.gif-neighbors button {
+  padding: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.gif-neighbors button[aria-current] {
+  color: var(--primary-hover);
+  font-weight: 650;
+}
+
+.gif-review .gif-neighbors [aria-current] img,
+.gif-review .gif-neighbors button:hover img {
+  border-color: var(--primary);
+}
+
+.gif-review img {
+  object-fit: contain;
+  aspect-ratio: 1;
+}
+
+.gif-review .gif-frame-editor .segmented {
+  width: 100%;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.gif-review .gif-frame-editor .segmented button {
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding-inline: 6px;
+  font-size: 12px;
+}
+
+.gif-review .button-row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gif-review .segmented button,
+.gif-review .button.small,
+.gif-review .text-button,
+.gif-review .field > input,
+.gif-review .field > select {
+  min-height: 44px;
+}
+
+.gif-review .gif-frame-editor > .button {
+  width: 100%;
+  margin-top: 10px;
+  white-space: normal;
+}
+
+.gif-redraw-quote {
+  display: grid;
+  gap: 2px;
+  margin-bottom: 12px;
+  border-left: 3px solid var(--primary);
+  padding: 6px 10px;
+  color: var(--text);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

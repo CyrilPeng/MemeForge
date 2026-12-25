@@ -3,6 +3,7 @@ import { Check, Clapperboard, Download, History, ImagePlus, RotateCcw } from 'lu
 import Modal from './Modal'
 import { useCaptionSave, type SaveCaptions } from './useCaptionSave'
 import StickerRepair from './StickerRepair'
+import DirectRepair from './DirectRepair'
 import GifReview from './GifReview'
 import { CaptionFields, StickerDownloadPreview } from './CaptionFields'
 import { api, ApiError, downloadFile, post, stickerArtworkUrl, stickerDownloadUrl } from '../api'
@@ -18,7 +19,8 @@ export default function StickerDetail({
   project,
   stickerId,
   initialFormat = 'png',
-  busy,
+  initialFrame,
+  busy: projectBusy,
   onGenerate,
   onRestore,
   onRepair,
@@ -30,6 +32,7 @@ export default function StickerDetail({
   project: Project
   stickerId: string
   initialFormat?: 'png' | 'gif'
+  initialFrame?: number
   busy: boolean
   onGenerate: (kind: 'stickers' | 'gif', note: string) => void
   onRestore: (asset: Asset) => Promise<void>
@@ -39,10 +42,13 @@ export default function StickerDetail({
   onProjectChange: (project: Project) => void
   onClose: () => void
 }) {
-  const [format, setFormat] = useState(initialFormat)
+  const [format, setFormat] = useState(initialFrame ? 'gif' : initialFormat)
   const [note, setNote] = useState('')
   const [error, setError] = useState('')
   const [restoring, setRestoring] = useState(false)
+  const [editingGif, setEditingGif] = useState(false)
+  const [requestingRepair, setRequestingRepair] = useState(false)
+  const busy = projectBusy || editingGif || requestingRepair
   const [captionDraft, setCaptionDraft] = useState<CaptionSettings>()
   const [showDownloadOptions, setShowDownloadOptions] = useState(false)
   const [downloading, setDownloading] = useState(false)
@@ -130,7 +136,13 @@ export default function StickerDetail({
     }
   }
   return (
-    <Modal title={`${stickerId} · ${plan.label}`} eyebrow="A LITTLE EXPRESSION" onClose={onClose}>
+    <Modal
+      title={`${stickerId} · ${plan.label}`}
+      eyebrow="A LITTLE EXPRESSION"
+      onClose={() => {
+        if (!requestingRepair) onClose()
+      }}
+    >
       <div className="detail-preview checkerboard">
         {asset ? (
           <img
@@ -151,6 +163,7 @@ export default function StickerDetail({
           <button
             className={visibleFormat === 'png' ? 'active' : ''}
             aria-pressed={visibleFormat === 'png'}
+            disabled={editingGif || requestingRepair}
             onClick={() => setFormat('png')}
           >
             静态 PNG
@@ -158,7 +171,7 @@ export default function StickerDetail({
           <button
             className={visibleFormat === 'gif' ? 'active' : ''}
             aria-pressed={visibleFormat === 'gif'}
-            disabled={!state?.gif || state.gifStale}
+            disabled={!state?.gif || state.gifStale || requestingRepair}
             onClick={() => setFormat('gif')}
           >
             GIF 动图
@@ -167,7 +180,7 @@ export default function StickerDetail({
         {asset && (
           <button
             className="button small secondary"
-            disabled={downloading || savingCaptions || outdated || refreshing}
+            disabled={downloading || savingCaptions || outdated || refreshing || editingGif}
             onClick={() => void download()}
           >
             <Download aria-hidden="true" size={15} />
@@ -271,8 +284,23 @@ export default function StickerDetail({
       {visibleFormat === 'gif' && asset && (
         <GifReview
           key={asset.id}
+          initialFrame={initialFrame}
           url={stickerArtworkUrl(asset)}
-          disabled={busy}
+          disabled={
+            projectBusy ||
+            requestingRepair ||
+            restoring ||
+            savingCaptions ||
+            outdated ||
+            refreshing ||
+            state.stale
+          }
+          redraw={{
+            url: `/projects/${project.id}/stickers/${stickerId}/gif-frames/redraw`,
+            assetId: asset.id,
+            onProjectChange,
+          }}
+          onBusy={setEditingGif}
           onSave={(edit) => onEditGif(asset, edit)}
         />
       )}
@@ -330,10 +358,28 @@ export default function StickerDetail({
           rows={2}
           maxLength={2000}
           value={note}
+          disabled={requestingRepair}
           onChange={(event) => setNote(event.target.value)}
           placeholder="更开心一点，双手举高，去掉电脑…"
         />
       </label>
+      {asset && (
+        <DirectRepair
+          key={'direct-repair-' + asset.id}
+          project={project}
+          stickerId={stickerId}
+          asset={asset}
+          format={visibleFormat}
+          initialFrame={initialFrame}
+          message={note.trim()}
+          disabled={busy || restoring || savingCaptions || outdated || refreshing}
+          pending={requestingRepair}
+          onBusy={setRequestingRepair}
+          onError={setError}
+          onProjectChange={onProjectChange}
+          onClose={onClose}
+        />
+      )}
       {state?.versions.length > 1 && (
         <details className="version-details">
           <summary>

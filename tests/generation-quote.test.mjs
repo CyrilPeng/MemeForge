@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import test from 'node:test'
 import sharp from 'sharp'
 import { jobSchema } from '../server/schemas.mjs'
+import { animationSignature, rememberMaterial } from '../server/versions.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
 import { fixture, json, listen } from './helpers.mjs'
 
@@ -37,6 +38,101 @@ async function countingProvider(t) {
   })
   return { baseUrl, calls }
 }
+
+test('采用返工候选后，旧的单张重绘和引用该图的物料报价均在入队前失效', async (t) => {
+  const { request, store } = await fixture(t, { seed: true })
+  const { baseUrl, calls } = await countingProvider(t)
+  await request('/settings', 'PUT', { image: { baseUrl, supportsEdits: true } })
+  const project = store.listProjects()[0]
+  const route = '/projects/' + project.id
+  const original = project.stickers['01'].png
+  const candidate = await store.copyAsset(project.id, project.id, 'candidate.png', original)
+  project.repairCandidates = [
+    {
+      id: '01',
+      format: 'png',
+      originalId: original.id,
+      portraitId: project.selectedPortraitId,
+      asset: candidate,
+    },
+  ]
+  await store.saveProject(project)
+  const quote = (parameters) => request(route + '/estimate', 'POST', parameters)
+  const other = { kind: 'stickers', ids: ['02'] }
+  const unrelated = await quote(other)
+  const affected = [
+    { kind: 'stickers', ids: ['01'] },
+    { kind: 'gif', ids: ['01'], gifMode: 'ai' },
+    { kind: 'materials', ids: ['cover'], materialMode: 'wechat' },
+    { ...other, wechatMaterialIds: ['icon'] },
+  ]
+  const before = await Promise.all(affected.map(quote))
+  await request(route + '/repair-candidates/' + candidate.id, 'PUT', {
+    action: 'accept',
+    revision: project.revision,
+    originalId: original.id,
+  })
+  for (const [index, parameters] of affected.entries()) {
+    const previous = before[index]
+    const conflict = await request(
+      route + '/jobs',
+      'POST',
+      { ...parameters, estimateId: previous.estimateId },
+      409,
+    )
+    assert.equal(conflict.code, 'estimate_changed')
+    assert.equal(conflict.estimate.planRevision, previous.planRevision)
+    assert.equal(conflict.estimate.calls, previous.calls)
+    assert.notEqual(conflict.estimate.termsId, previous.termsId)
+    assert.deepEqual(conflict.estimate, await quote(parameters))
+  }
+  assert.deepEqual(await quote(other), unrelated)
+  assert.equal(project.stickers['01'].png.id, candidate.id)
+  assert.equal(project.jobs.length, 0)
+  assert.equal(project.usage.length, 0)
+  assert.equal(calls.length, 0)
+})
+
+test('保存单张分镜只更新清单版本，更换当前动图、物料或候选定妆图则须重新确认', async (t) => {
+  const { request, store } = await fixture(t, { seed: true })
+  const project = store.listProjects()[0]
+  const route = '/projects/' + project.id
+  const id = '03'
+  const animation = { start: '抬头', action: '抬爪', peak: '挥手', loop: '收回' }
+  project.plan.stickers.find((item) => item.id === id).animation = animation
+  project.stickers[id].gif.animationSignature = animationSignature(animation)
+  await store.saveProject(project)
+  const quote = (parameters) => request(route + '/estimate', 'POST', parameters)
+  const gif = { kind: 'gif', ids: [id], gifMode: 'storyboard' }
+  const initial = await quote(gif)
+  await request(route + '/animation-designs', 'PUT', { [id]: { ...animation, action: '点头' } })
+  const saved = await quote(gif)
+  assert.equal(project.stickers[id].gifStale, true)
+  assert.equal(saved.planRevision, initial.planRevision + 1)
+  assert.equal(saved.termsId, initial.termsId)
+  assert.notEqual(saved.estimateId, initial.estimateId)
+
+  const affected = [
+    gif,
+    { kind: 'materials', materialMode: 'wechat', ids: ['banner'] },
+    { kind: 'stickers', ids: ['02'], wechatMaterialIds: ['banner'] },
+    { kind: 'portrait' },
+  ]
+  const before = await Promise.all(affected.map(quote))
+  const copy = (name, asset) => store.copyAsset(project.id, project.id, name, asset)
+  project.stickers[id].gif = await copy('new.gif', project.stickers[id].gif)
+  rememberMaterial(project, 'banner', await copy('banner.png', project.materials.banner))
+  const candidate = await copy('portrait.png', store.activePortrait(project))
+  project.portraits.push(candidate)
+  project.candidatePortraitId = candidate.id
+  await store.saveProject(project)
+  for (const [index, parameters] of affected.entries()) {
+    const next = await quote(parameters)
+    assert.equal(next.planRevision, before[index].planRevision)
+    assert.notEqual(next.termsId, before[index].termsId)
+    assert.notEqual(next.estimateId, before[index].estimateId)
+  }
+})
 
 test('仅提供角色参考图时不允许无图定妆；有描述的降级调用须先看到估算', async (t) => {
   const { request, store, waitJob } = await fixture(t)

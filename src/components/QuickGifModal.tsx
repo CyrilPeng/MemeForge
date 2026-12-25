@@ -7,6 +7,7 @@ import { AnimationFields, isCompleteDesign } from './AnimationDesigns'
 import { api, post, readImageFile } from '../api'
 import { isLoopbackUrl, sameServiceOrigin } from '../../shared/loopback.mjs'
 import { acceptsReferenceImages } from '../../shared/image-capabilities.mjs'
+import { describeCost, estimateCost } from '../../shared/model-cost.mjs'
 import type { AnimationDesign, JobParameters, Settings } from '../types'
 
 type Options = Required<
@@ -34,6 +35,14 @@ const stageLabels: Record<QuickGifJob['stage'], string> = {
   drawing: '正在绘制动作帧',
   encoding: '正在合成 GIF',
   finished: '生成完成',
+}
+
+function describeEstimate(settings: Settings, estimate: QuickGifJob['retryEstimate']) {
+  const { imageCalls: image, planningCalls: chat } = estimate
+  if (!image && !chat) return '仅在本机处理。'
+  const planning = chat ? `，LLM 规划 ${chat} 次` : ''
+  const cost = describeCost(estimateCost(settings, { image, chat }))
+  return `${settings.profileName} · 生图 ${image} 次${planning} · ${cost}。`
 }
 
 export default function QuickGifModal({
@@ -117,6 +126,7 @@ export default function QuickGifModal({
     (!image && !settings.canDraw) || (options.gifMode === 'native' && !nativeConfigured)
   const storyboard = options.gifMode === 'storyboard'
   const automaticDesign = storyboard && options.autoPlan && settings.canPlan && !animation
+  const estimate = { imageCalls: calls, planningCalls: Number(automaticDesign) }
   const invalidDesign = storyboard && Boolean(animation && !isCompleteDesign(animation))
   const previousResult =
     result &&
@@ -144,11 +154,14 @@ export default function QuickGifModal({
     setSending(true)
     setError('')
     try {
+      const { imageCalls, planningCalls } = retry && job ? job.retryEstimate : estimate
+      const settingsVersion = imageCalls || planningCalls ? settings.version : undefined
       const next =
         retry && job
-          ? await post<QuickGifJob>(`/quick-gif/jobs/${job.id}/retry`)
+          ? await post<QuickGifJob>(`/quick-gif/jobs/${job.id}/retry`, { settingsVersion })
           : await post<QuickGifJob>('/quick-gif/jobs', {
               ...options,
+              settingsVersion,
               autoPlan: automaticDesign,
               animation: storyboard ? animation : undefined,
               prompt,
@@ -379,8 +392,7 @@ export default function QuickGifModal({
                 job.gifMode
               ]
             }{' '}
-            · {job.frames} 帧：预计生图 {job.retryEstimate.imageCalls} 次、LLM 规划{' '}
-            {job.retryEstimate.planningCalls} 次。
+            · {job.frames} 帧 · {describeEstimate(settings, job.retryEstimate)}
             {job.gifMode === 'ai' && '已完成的单帧未保留，本次会重绘全部帧。'}
           </p>
           <button
@@ -395,8 +407,7 @@ export default function QuickGifModal({
       <p className="field-note">
         {needsImage
           ? '请上传图片使用本地动效，或先在「模型连接」配置生图服务。'
-          : `当前新任务预计生图 ${calls} 次${automaticDesign ? '，LLM 规划 1 次' : ''}。`}
-        {image && options.gifMode === 'motion' ? '轻动效直接使用上传的图。' : ''}
+          : '当前新任务 · ' + describeEstimate(settings, estimate)}
       </p>
       {error && (
         <p className="error-box" role="alert">

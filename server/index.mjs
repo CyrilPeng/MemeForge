@@ -20,6 +20,7 @@ import {
   trustedProxyRequest,
 } from './deployment.mjs'
 import { registerAssets } from './routes/assets.mjs'
+import { registerCharacters } from './routes/characters.mjs'
 import { registerExport } from './routes/export.mjs'
 import { registerGeneration } from './routes/generation.mjs'
 import { registerProjects } from './routes/projects.mjs'
@@ -188,6 +189,7 @@ export async function createApp({
     sendGifReview,
   }
   registerSettings(app, context)
+  registerCharacters(app, context)
   registerWebdav(app, context)
   registerQuickgif(app, context)
   registerProjects(app, context)

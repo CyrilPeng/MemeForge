@@ -77,7 +77,7 @@ export default function ResumeModal({
             <p>{describeEstimate(estimate)}</p>
             <p>
               {estimate.calls || estimate.planningCalls
-                ? '费用按你的服务商计费。'
+                ? '按当前配置的单价估算，实际费用以服务商账单为准。'
                 : '本次在本机处理。'}
             </p>
           </div>

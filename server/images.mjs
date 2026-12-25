@@ -364,7 +364,32 @@ async function indexGifCaption({ input, left, top, outline }) {
   return { pixels, palette, width, height, left, top }
 }
 
-export async function encodeGif(frames, delay = 150, { loop = 0, caption } = {}) {
+// A decoded GIF usually fits in a single palette. Re-quantizing it can merge
+// distinct colors. A frame assembled from multiple partial updates may exceed 256.
+function indexOriginalFrame(data) {
+  const palette = []
+  const indexed = new Uint8Array(data.length / 4)
+  const colors = new Map()
+  for (let pixel = 0; pixel < indexed.length; pixel++) {
+    const offset = pixel * 4
+    const color = data.readUInt32BE(offset)
+    let index = colors.get(color)
+    if (index === undefined) {
+      if (palette.length === 256) return null
+      index = palette.length
+      colors.set(color, index)
+      palette.push(Array.from(data.subarray(offset, offset + 4)))
+    }
+    indexed[pixel] = index
+  }
+  return { palette, indexed }
+}
+
+export async function encodeGif(
+  frames,
+  delay = 150,
+  { loop = 0, caption, preserveColors = false, requireExact = false } = {},
+) {
   if (frames.length < 2) throw new Error('GIF 至少需要 2 帧')
   const gif = GIFEncoder()
   const text = caption && (await indexGifCaption(caption))
@@ -383,17 +408,24 @@ export async function encodeGif(frames, delay = 150, { loop = 0, caption } = {})
         data[offset + 3] = 0
       } else data[offset + 3] = 255
     }
-    const palette = quantize(data, artworkColors, {
-      format: 'rgba4444',
-      oneBitAlpha: true,
-      clearAlphaThreshold: 127,
-    })
+    const exact = preserveColors && !text ? indexOriginalFrame(data) : null
+    if (requireExact && !exact)
+      throw Object.assign(new Error('原帧色彩超过单帧上限，无法无损保留选区外画面。'), {
+        status: 422,
+      })
+    const palette =
+      exact?.palette ??
+      quantize(data, artworkColors, {
+        format: 'rgba4444',
+        oneBitAlpha: true,
+        clearAlphaThreshold: 127,
+      })
     let transparentIndex = palette.findIndex((color) => color[3] === 0)
-    if (transparentIndex < 0) {
+    if (transparentIndex < 0 && palette.length < 256) {
       transparentIndex = palette.length
       palette.push([0, 0, 0, 0])
     }
-    const indexed = applyPalette(data, palette, 'rgba4444')
+    const indexed = exact?.indexed ?? applyPalette(data, palette, 'rgba4444')
     if (text) {
       const start = palette.length
       palette.push(...text.palette)
@@ -407,12 +439,14 @@ export async function encodeGif(frames, delay = 150, { loop = 0, caption } = {})
     }
     gif.writeFrame(indexed, info.width, info.height, {
       palette,
-      transparent: true,
+      transparent: transparentIndex >= 0,
       transparentIndex,
       delay: Array.isArray(delay) ? (delay[index] ?? 150) : delay,
       // Sharp uses total plays, gifenc uses extra repetitions (-1 omits the loop extension).
       repeat: loop === 0 ? 0 : loop > 1 ? loop - 1 : -1,
-      dispose: 2,
+      // A fully opaque 256-color palette has no spare transparent index. Restore
+      // the prior canvas so it cannot paint a background under the next frame.
+      dispose: transparentIndex >= 0 ? 2 : 3,
     })
   }
   gif.finish()
@@ -629,7 +663,7 @@ function readGifFrame(buffer, frame) {
     .toBuffer()
 }
 
-export async function editStickerGif(buffer, { delays, replacement }) {
+export async function editStickerGif(buffer, { delays, replacement, requireExact = false }) {
   const { metadata } = await openStickerGif(buffer)
   const { pages, delay, loop } = metadata
   if (pages < 2 || pages > 60 || (delays && delays.length !== pages) || replacement?.frame > pages)
@@ -648,8 +682,8 @@ export async function editStickerGif(buffer, { delays, replacement }) {
         : await readGifFrame(buffer, frame),
     )
   }
-  const timing = delays ?? Array.from({ length: pages }, (_, index) => delay?.[index] || 150)
-  return encodeGif(frames, timing, { loop: loop ?? -1 })
+  const timing = delays ?? Array.from({ length: pages }, (_, index) => delay?.[index] ?? 150)
+  return encodeGif(frames, timing, { loop: loop ?? -1, preserveColors: true, requireExact })
 }
 
 export async function reviewGif(buffer, frame) {

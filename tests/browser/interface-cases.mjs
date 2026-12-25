@@ -281,6 +281,30 @@ function settingsConflict(keep) {
   }
 }
 
+async function settingsProfileReload(fx) {
+  const page = await fx.tab()
+  await openSettings(page)
+  await page.type(chatModel, '旧配置的草稿')
+  const original = await fx.api('/api/settings')
+  await fx.api('/api/settings', 'PUT', {
+    baseVersion: original.version,
+    profileAction: { type: 'create', name: '另一窗口的配置' },
+  })
+  await fx.api('/api/settings', 'PUT', {
+    chat: { model: 'new-planner', baseUrl: original.chat.baseUrl },
+  })
+  await saveSettings(page, 409)
+  await page.click(dialog + ' [role=alert] button', '载入当前配置')
+  await page.key('Escape')
+  await page.wait('关闭设置', () => !document.querySelector('dialog[open]'))
+  await openSettings(page)
+  await page.wait(
+    '载入后直接关闭并重新打开，主窗口沿用已切换的模型',
+    (selector) => document.querySelector(selector)?.value === 'new-planner',
+    chatModel,
+  )
+}
+
 async function staleEstimate(fx) {
   const p = await fx.tab(),
     a = fx.a
@@ -316,6 +340,57 @@ async function staleEstimate(fx) {
   assert.equal(queued[0].total, 8)
   assert.ok(queued[0].estimateId)
   assert.equal(queued[0].estimatedCalls, 0, '测试仅运行临时纯文字任务')
+}
+
+async function staleSuiteEstimate(fx) {
+  const page = await fx.tab()
+  const suite = route(fx.a, '/suite')
+  const initial = await fx.api(route(fx.a))
+  async function change(name, count) {
+    await fx.api(route(fx.a, '/plan'), 'PUT', {
+      ...initial.plan,
+      name,
+      character: '黄色小狗',
+      count,
+      stickers: initial.plan.stickers.slice(0, count),
+    })
+  }
+  await change('另一窗口的八张', 8)
+  const start = page.responses.length
+  await page.click('.workspace-actions button', '整套创作')
+  await received(page, start, suite + '/estimate', 409)
+  await page.wait(
+    '报价前发现作品变更，刷新作品后仍提示核对',
+    () =>
+      document.querySelector('dialog[open]')?.textContent.includes('另一窗口的八张') &&
+      document.querySelector('.suite-notice')?.textContent.includes('已刷新') &&
+      !!document.querySelector('.suite-estimate'),
+  )
+  await page.click('.suite-modes button', '一键补齐')
+  await page.wait(
+    '只按最新八张估算',
+    () =>
+      document.querySelectorAll('.suite-estimate ol li').length > 16 &&
+      [...document.querySelectorAll('.suite-estimate ol li')].filter((el) =>
+        el.textContent.includes('静态 ·'),
+      ).length === 8,
+  )
+  await change('提交前的十六张', 16)
+  const submit = page.responses.length
+  await page.click('.suite-footer button', '确认补齐')
+  await received(page, submit, suite, 409)
+  await page.wait(
+    '提交时再次变化，显示新清单并保留提示，等待明确确认',
+    () =>
+      document.querySelector('dialog[open]')?.textContent.includes('提交前的十六张') &&
+      document.querySelector('.suite-notice')?.textContent.includes('已刷新') &&
+      [...document.querySelectorAll('.suite-estimate ol li')].filter((el) =>
+        el.textContent.includes('静态 ·'),
+      ).length === 16,
+  )
+  assert.equal(fx.get(fx.a).jobs.length, 0)
+  assert.equal(fx.calls.length, 0)
+  return '报价前和提交前的两次跨窗口更改均触发重新核对，没有调用模型'
 }
 
 async function confirmEditedDesign(fx, scenario) {
@@ -455,7 +530,9 @@ export const interfaceCases = {
   'settings-merge': settingsMerge,
   'settings-keep': settingsConflict(true),
   'settings-latest': settingsConflict(false),
+  'settings-profile-reload': settingsProfileReload,
   'estimate-stale': staleEstimate,
+  'suite-estimate-stale': staleSuiteEstimate,
   'design-confirm': (fx) => confirmEditedDesign(fx, 'clean'),
   'design-conflict': (fx) => confirmEditedDesign(fx, 'conflict'),
   'design-after-save': (fx) => confirmEditedDesign(fx, 'after-save'),

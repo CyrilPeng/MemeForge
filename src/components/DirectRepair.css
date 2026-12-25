@@ -1,0 +1,37 @@
+.direct-repair {
+  margin: -6px 0 16px;
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.direct-repair .button-row {
+  flex-wrap: wrap;
+}
+
+.direct-repair .field {
+  margin: 0;
+}
+
+.direct-repair .button,
+.direct-repair .text-button {
+  min-height: 40px;
+}
+
+.direct-repair .button-row > span,
+.direct-repair-quote > span {
+  color: var(--muted);
+}
+
+.direct-repair-quote {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 9px;
+  background: var(--primary-light);
+}
+
+.direct-repair-quote p {
+  white-space: pre-wrap;
+}
