@@ -56,6 +56,10 @@ export async function gifPosition(fx) {
   await page.wait('保留两帧的位移', () =>
     document.querySelector('.gif-position summary').textContent.includes('已调整 2 帧'),
   )
+  await page.click('.position-reset button', '重置当前帧位置')
+  await page.wait('当前帧已复位时也能清空其他帧的调整', () =>
+    document.querySelector('.gif-position summary').textContent.includes('已调整 1 帧'),
+  )
   await page.click('.position-reset button', '重置全部位置')
   await page.click(up)
   await page.click('.gif-neighbors button', '上一帧')

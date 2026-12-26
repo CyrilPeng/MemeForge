@@ -170,15 +170,17 @@ export default function GifPosition({
       )}
       {count > 0 && (
         <div className="position-reset">
-          <button
-            type="button"
-            className="text-button"
-            disabled={disabled || !offsets[frame]}
-            onClick={() => update(0, 0)}
-          >
-            重置当前帧位置
-          </button>
-          {count > 1 && (
+          {offsets[frame] && (
+            <button
+              type="button"
+              className="text-button"
+              disabled={disabled}
+              onClick={() => update(0, 0)}
+            >
+              重置当前帧位置
+            </button>
+          )}
+          {(count > 1 || !offsets[frame]) && (
             <button
               type="button"
               className="text-button"
