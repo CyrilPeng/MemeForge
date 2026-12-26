@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { access } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { windowsFontEntries } from './windows-fonts.mjs'
 
 const run = promisify(execFile)
 const supportedExtensions = new Set(['.ttf', '.ttc', '.otf', '.otc', '.dfont'])
@@ -23,11 +24,13 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationCore
 $english = [Globalization.CultureInfo]::GetCultureInfo('en-US')
 $chinese = [Globalization.CultureInfo]::GetCultureInfo('zh-CN')
-$userFonts = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Microsoft/Windows/Fonts'
 $families = @([System.Windows.Media.Fonts]::SystemFontFamilies)
-if (Test-Path -LiteralPath $userFonts -PathType Container) {
-  $families += [System.Windows.Media.Fonts]::GetFontFamilies($userFonts)
-}
+try {
+  $userFonts = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Microsoft/Windows/Fonts'
+  if (Test-Path -LiteralPath $userFonts -PathType Container) {
+    $families += [System.Windows.Media.Fonts]::GetFontFamilies($userFonts)
+  }
+} catch { [Console]::Error.WriteLine('User fonts: ' + $_.Exception.GetType().Name) }
 $entries = foreach ($font in $families) {
   try {
     $face = $font.GetTypefaces() |
@@ -52,11 +55,12 @@ const commandOptions = {
 
 async function readFontEntries() {
   if (process.platform === 'win32') {
-    const { stdout } = await run(
+    const { stdout, stderr } = await run(
       'powershell.exe',
       ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', windowsFontList],
-      commandOptions,
+      { ...commandOptions, timeout: 8000 },
     )
+    if (stderr.startsWith('User fonts:')) console.warn(stderr.trim().split('\n')[0])
     return JSON.parse(stdout)
   }
   if (process.platform === 'darwin') {
@@ -88,9 +92,9 @@ async function readFontEntries() {
     })
 }
 
-async function readCatalog() {
+function asCatalog(entries) {
   const fonts = new Map()
-  for (const { family: rawFamily, label, file, style } of await readFontEntries()) {
+  for (const { family: rawFamily, label, file, style } of entries) {
     const family = rawFamily?.trim().normalize('NFC')
     if (!family || family.startsWith('.') || !file || !path.isAbsolute(file)) continue
     if (!supportedExtensions.has(path.extname(file).toLowerCase())) continue
@@ -104,6 +108,22 @@ async function readCatalog() {
   return fonts
 }
 
+async function readCatalog() {
+  try {
+    const fonts = asCatalog(await readFontEntries())
+    if (fonts.size || process.platform !== 'win32') return fonts
+    console.warn('Windows 字体枚举没有返回可用字体，改为读取字体目录。')
+  } catch (error) {
+    // Do not log the full child command or paths from stderr.
+    const reason = error.killed ? 'timeout' : (error.code ?? error.name)
+    console.warn('系统字体枚举失败：', reason)
+    if (process.platform !== 'win32') throw error
+  }
+  const fonts = asCatalog(await windowsFontEntries())
+  if (!fonts.size) throw new Error('系统和用户字体目录中均未找到可用字体。')
+  return fonts
+}
+
 async function fontCatalog() {
   if (catalog && Date.now() < expiresAt) return catalog
   pending ??= readCatalog()
@@ -114,7 +134,7 @@ async function fontCatalog() {
       catalog ??= new Map()
     })
     .finally(() => {
-      expiresAt = Date.now() + cacheDuration
+      expiresAt = Date.now() + (catalog?.size ? cacheDuration : 5000)
       pending = undefined
     })
   await pending

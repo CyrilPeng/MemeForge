@@ -95,7 +95,9 @@ async function checkWorkspace(baseUrl, existingId) {
   assert.equal(health.ok, true)
   if (process.env.EXPECTED_VERSION) assert.equal(health.version, process.env.EXPECTED_VERSION)
   assert.match(await (await request('/')).text(), /Meme Forge/u)
-  assert.ok((await json('/api/fonts')).length > 0, 'The installed font catalogue is empty.')
+  const fonts = await json('/api/fonts')
+  assert.ok(fonts.length > 0, 'The installed font catalogue is empty.')
+  assert.ok(fonts.every(({ id, family }) => /^local-[a-f0-9]{20}$/u.test(id) && family))
   const configuration = await json('/api/settings')
   assert.equal(configuration.canPlan, false)
   assert.equal(configuration.canDraw, false)
@@ -104,6 +106,10 @@ async function checkWorkspace(baseUrl, existingId) {
     assert.ok(projects.some(({ id }) => id === existingId))
     const project = await json('/api/projects/' + existingId)
     assert.equal(project.plan.name, '部署验证')
+    assert.ok(
+      fonts.some(({ id }) => id === project.captions.default.font),
+      'Saved font missing after restart.',
+    )
     assert.equal(project.planDraft.plan.name, '')
     assert.equal(project.planDraft.plan.stickers[0].label, '')
     verifyReview(project)
@@ -119,6 +125,9 @@ async function checkWorkspace(baseUrl, existingId) {
     201,
   )
   const route = '/api/projects/' + project.id
+  const captions = { enabled: false, position: 'bottom', font: fonts[0].id, size: 28, outline: 2 }
+  const saved = await json(route + '/captions', 'PUT', { settings: captions })
+  assert.deepEqual(saved.captions.default, captions)
   await generate(route, { kind: 'stickers' })
   const completed = await generate(route, { kind: 'gif', frames: 8 })
   await verifyArtwork(completed)
@@ -159,6 +168,7 @@ async function checkWorkspace(baseUrl, existingId) {
     assert.notEqual(restored.id, project.id)
     await verifyArtwork(restored)
     if (suffix === '/backup') {
+      assert.deepEqual(restored.captions.default, captions)
       assert.deepEqual(restored.planDraft, draft)
       verifyReview(restored)
       const preflight = await json(
