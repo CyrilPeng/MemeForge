@@ -267,6 +267,62 @@ test('WebDAV 双向增量同步保留工程与本机配置，识别冲突并同�
   assert.ok(putCount > 0 && getCount > 0)
 })
 
+test('WebDAV 拉取和保留两份都延续本机系列归属，角色档案和历史只留在本机', async (t) => {
+  const [dav, desk, phone] = await Promise.all([
+    davFixture(t),
+    fixture(t, { seed: true }),
+    fixture(t),
+  ])
+  const [syncDesk, syncPhone] = await Promise.all([dav.save(desk, '甲'), dav.save(phone, '乙')])
+  const source = desk.store.listProjects()[0]
+  const character = await desk.request(
+    '/characters',
+    'POST',
+    {
+      projectId: source.id,
+      revision: source.revision,
+      name: '小柴',
+      character: source.plan.character,
+      style: source.plan.style,
+      published: '仅本机保存的创意',
+    },
+    201,
+  )
+  const { id, series } = await desk.request(
+    '/characters/' + character.id + '/projects',
+    'POST',
+    { revision: character.revision, name: '新专辑', theme: '露营', count: 8, referenceIds: [] },
+    201,
+  )
+  await syncDesk(id)
+  await syncPhone(id)
+  assert.equal(phone.store.getProject(id).series, undefined)
+  for (const { bytes } of dav.files.values()) {
+    assert.ok(!bytes.includes(character.id))
+    assert.ok(!bytes.includes(character.published))
+    assert.ok(!bytes.includes(source.plan.name))
+  }
+
+  await rename(phone, id, '云端改名')
+  await syncPhone(id)
+  assert.equal((await syncDesk(id)).status, 'downloaded')
+  assert.deepEqual(desk.store.getProject(id).series, series)
+
+  await rename(desk, id, '本机改稿')
+  await rename(phone, id, '云端改稿')
+  await syncPhone(id)
+  const { conflict } = await syncDesk(id)
+  const { copyId } = await syncDesk(id, choice(conflict, 'both'))
+  const restored = await createApp({ dataDirectory: desk.store.directory, env: {} })
+  assert.deepEqual(restored.store.getProject(id).series, series)
+  assert.deepEqual(restored.store.getProject(copyId).series, series)
+  const [profile] = await desk.request('/characters')
+  assert.deepEqual(
+    profile.history.map(({ name }) => name).sort(),
+    ['云端改稿', '本机改稿（甲）', source.plan.name].sort(),
+  )
+})
+
 test('WebDAV 候选可跨设备比较、采用和放弃，同一问题的忽略生效且不依赖任务历史', async (t) => {
   const [dav, desk, phone] = await Promise.all([
     davFixture(t),
@@ -465,6 +521,42 @@ test('写锁串行化 WebDAV 提交，同长度的修改也能得到不同的 ET
   assert.equal(dav.locks.size, 0)
 })
 
+test('永久删除提交后清理中断，重启可继续清理并同步新旧格式的删除记录', async (t) => {
+  const [dav, desk] = await Promise.all([davFixture(t), fixture(t)])
+  const sync = await dav.save(desk, '本机')
+  const { store } = desk
+  const current = await store.createProject({ name: '本次删除' })
+  const legacy = await store.createProject({ name: '旧版删除' })
+  await sync(current.id)
+  await sync(legacy.id)
+  await store.purgeProject(await store.setTrashed(legacy, true))
+  await store.writeJson('project-deletions/' + legacy.id + '.json', {
+    name: legacy.plan.name,
+    updatedAt: legacy.updatedAt,
+  })
+  t.mock.method(store, 'removeProjectFiles', async () => {
+    throw new Error('模拟索引提交后未能清理')
+  })
+  await store.purgeProject(await store.setTrashed(current, true))
+  const root = path.join(store.directory, 'projects')
+  assert.equal((await fs.readdir(root)).length, 1)
+  const restarted = await createApp({ dataDirectory: store.directory, env: {} })
+  assert.deepEqual(await fs.readdir(root), [])
+  assert.equal(restarted.store.unavailable.size, 0)
+  const base = await listen(t, restarted.app)
+  const { connection, local } = await (await fetch(base + '/api/webdav/catalog')).json()
+  assert.equal(local.length, 2)
+  for (const { id, state } of local) {
+    assert.equal(state, 'deleted')
+    const response = await fetch(base + '/api/webdav/projects/' + id + '/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ connection }),
+    })
+    assert.deepEqual(await response.json(), { status: 'uploaded', state: 'deleted' })
+  }
+})
+
 test('远端永久删除须确认，且本机新草稿会使旧确认过期', async (t) => {
   const [dav, a, b] = await Promise.all([davFixture(t), fixture(t), fixture(t)])
   const up = await dav.save(a, '甲'),
@@ -492,6 +584,94 @@ test('远端永久删除须确认，且本机新草稿会使旧确认过期', as
   const resolved = await sync(id, choice(changed.conflict, 'both'))
   assert.equal(resolved.state, 'deleted')
   assert.equal(b.store.getProject(resolved.copyId).planDraft.plan.name, '只在乙端')
+})
+
+async function interruptedConflictCopy(t) {
+  const [dav, a, b] = await Promise.all([davFixture(t), fixture(t), fixture(t)])
+  const [up, sync] = await Promise.all([dav.save(a, '甲'), dav.save(b, '乙')])
+  const project = await a.store.createProject()
+  const { id } = project
+  const reference = await a.store.asset(id, 'reference.png', await storyboardSheet(4))
+  project.references.push(reference)
+  await a.store.saveProject(project)
+  await up(id)
+  await sync(id)
+  const original = b.store.getProject(id)
+  const draft = {
+    id: randomUUID(),
+    revision: original.planRevision,
+    plan: { ...original.plan, name: '本机未发布的草稿' },
+  }
+  await b.store.savePlanDraft(original, draft)
+  await trash(a, id)
+  await a.request('/projects/' + id, 'DELETE')
+  await up(id)
+  const { conflict } = await sync(id)
+  const both = choice(conflict, 'both')
+  dav.control.reject = ({ method, name }) =>
+    method === 'GET' && name.endsWith('/' + conflict.remote.revision + '.json')
+  await sync(id, both, 502)
+  dav.control.reject = undefined
+  assert.equal(b.store.getProject(id).planDraft.id, draft.id)
+  assert.equal(b.store.getProject(conflict.copyId).planDraft.id, draft.id)
+  return { b, sync, id, both, copyId: conflict.copyId, draft, reference }
+}
+
+test('保留两份中断后，已编辑的副本不能替代含未发布草稿的原件', async (t) => {
+  const { b, sync, id, both, copyId, draft } = await interruptedConflictCopy(t)
+  await b.request('/projects/' + copyId + '/plan-draft', 'PUT', { draft: null }, 200, {
+    'If-Match': '"' + draft.id + '"',
+  })
+  const retried = await sync(id, both)
+  assert.equal(retried.state, 'deleted')
+  assert.notEqual(retried.copyId, copyId)
+  assert.equal(b.store.getProject(copyId).planDraft, null)
+  assert.equal(b.store.getProject(retried.copyId).planDraft.id, draft.id)
+  assert.equal(b.store.projects.has(id), false)
+})
+
+test('保留两份中断并重启后，能继续使用原来的副本', async (t) => {
+  const { b, id, both, copyId, draft } = await interruptedConflictCopy(t)
+  const restarted = await createApp({ dataDirectory: b.store.directory, env: {} })
+  const base = await listen(t, restarted.app)
+  const { connection } = await cloud(b)
+  const response = await fetch(base + '/api/webdav/projects/' + id + '/sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ connection, resolution: both }),
+  })
+  assert.deepEqual(await response.json(), { status: 'downloaded', state: 'deleted', copyId })
+  assert.equal(restarted.store.projects.size, 1)
+  assert.equal(restarted.store.getProject(copyId).planDraft.id, draft.id)
+})
+
+test('保留两份重试时修复缺失文件并保护副本直至原件删除提交', async (t) => {
+  const { b, sync, id, both, copyId, draft, reference } = await interruptedConflictCopy(t)
+  const bytes = await b.store.readAsset(id, reference)
+  await fs.unlink(path.join(b.store.projectDirectory(copyId), 'assets', reference.filename))
+  assert.equal((await sync(id)).status, 'conflict')
+  const purge = b.store.purgeProject.bind(b.store)
+  const pending = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  t.mock.method(b.store, 'purgeProject', async (...args) => {
+    pending.resolve()
+    await release.promise
+    return purge(...args)
+  })
+  const retry = sync(id, both)
+  try {
+    await Promise.race([pending.promise, retry])
+    const busy = await b.request('/projects/' + copyId + '/trash', 'POST', {}, 409)
+    assert.equal(busy.code, 'project_busy')
+  } finally {
+    release.resolve()
+    await retry
+  }
+  assert.equal((await retry).copyId, copyId)
+  assert.equal(b.store.projects.size, 1)
+  assert.equal(b.store.getProject(copyId).planDraft.id, draft.id)
+  assert.deepEqual(await b.store.readAsset(copyId, reference), bytes)
+  await trash(b, copyId)
 })
 
 test('从已验证基线修复本机缺失和截断的素材，不发布坏版本或覆盖其他修改', async (t) => {
@@ -539,6 +719,35 @@ test('新增素材的图片头有效但像素数据已截断时，不推进云�
   const previous = matching(dav, 'PUT', /catalog\.json$/u).length
   await sync(project.id, undefined, 400)
   assert.equal(matching(dav, 'PUT', /catalog\.json$/u).length, previous)
+})
+
+test('WebDAV 写坏工程版本时保留原目录，重试时每个版本只读一次', async (t) => {
+  const [dav, desk, phone] = await Promise.all([
+    davFixture(t, { reprDigest: false }),
+    fixture(t),
+    fixture(t),
+  ])
+  const [syncDesk, syncPhone] = await Promise.all([dav.save(desk, '甲'), dav.save(phone, '乙')])
+  const { id } = await desk.store.createProject({ name: '旧版' })
+  await syncDesk(id)
+  const catalog = [...dav.files.keys()].find((name) => name.endsWith('/catalog.json'))
+  const previous = dav.files.get(catalog).bytes
+  await rename(desk, id, '新版')
+  dav.control.onWrite = (name, bytes) =>
+    name.includes('/revisions/') ? bytes.subarray(0, -1) : bytes
+  assert.match((await syncDesk(id, undefined, 502)).error, /工程版本/)
+  assert.deepEqual(dav.files.get(catalog).bytes, previous)
+  await syncPhone(id)
+  assert.equal(phone.store.getProject(id).plan.name, '旧版')
+
+  delete dav.control.onWrite
+  dav.requests.length = 0
+  assert.equal((await syncDesk(id)).status, 'uploaded')
+  const reads = matching(dav, 'GET', /\/revisions\//u).map(({ name }) => name)
+  assert.equal(reads.length, 2)
+  assert.equal(new Set(reads).size, 2)
+  await syncPhone(id)
+  assert.equal(phone.store.getProject(id).plan.name, '新版')
 })
 
 test('云端对象缺失或等长损坏时，未改和改名的工程均能补传；写坏不发布新版', async (t) => {

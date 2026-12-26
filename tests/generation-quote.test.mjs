@@ -232,6 +232,15 @@ for (const resume of [false, true]) {
       assert.equal(current.usage.length, 0)
       assert.equal(calls.length, 0)
     }
+    const staleRevision = project.revision
+    await request(route + '/wechat-mode', 'PUT', { enabled: !project.wechatMode })
+    const stale = await request(estimatePath, 'POST', resume ? undefined : parameters, 409, {
+      'If-Match': '"' + staleRevision + '"',
+    })
+    assert.equal(stale.code, 'project_changed')
+    assert.equal(stale.project.planRevision, project.planRevision)
+    assert.ok(stale.project.revision > staleRevision)
+    assert.equal(stale.estimate, undefined)
     const missing = await submit(undefined, 409)
     assert.equal(missing.code, 'estimate_required')
     await untouched()

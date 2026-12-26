@@ -638,6 +638,7 @@ export default function App() {
       acceptProject(
         await post<Project>(`/projects/${id}/chat`, {
           message,
+          revision: project.revision,
           settingsVersion: settings?.version,
         }),
       )
@@ -815,6 +816,22 @@ export default function App() {
       if (failure instanceof ApiError && failure.data.project)
         acceptProject(failure.data.project as Project)
       notify((failure as Error).message, true)
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function restoreMaterial(id: string, versionId: string) {
+    if (!project || busy) throw new Error('正在处理作品，请稍后再试。')
+    setAction('restore-material')
+    try {
+      const updated = await post<Project>(
+        `/projects/${project.id}/materials/${id}/versions/${versionId}`,
+        { assetId: project.materials[id]?.id ?? null, revision: project.revision },
+      )
+      acceptProject(updated)
+      notify('已恢复这版物料，原图保留在历史版本中。')
+      void refreshList().catch(() => {})
     } finally {
       setAction('')
     }
@@ -1439,6 +1456,8 @@ export default function App() {
                       focusMaterial={materialFocus}
                       onMaterialFocused={() => setMaterialFocus(undefined)}
                       onConfirmMaterial={(id) => void confirmMaterial(id)}
+                      onRestoreMaterial={restoreMaterial}
+                      onProjectChange={acceptProject}
                       onGenerate={requestGeneration}
                       onExport={() => setShowExport('project')}
                       onWechatModeChange={(enabled, ids) => void changeWechatMode(enabled, ids)}
@@ -1959,7 +1978,8 @@ export default function App() {
       {project && generation && 'resume' in generation && generation.projectId === project.id && (
         <ResumeModal
           key={project.id + generation.resume.id}
-          projectId={project.id}
+          project={project}
+          onProjectChange={acceptProject}
           job={generation.resume}
           onStarted={(result) => {
             if (selectedRef.current !== project.id) return

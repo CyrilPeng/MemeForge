@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
@@ -60,6 +61,76 @@ test('进度写入合并落盘，立即保存与永久删除会取消待写', as
   await store.purgeProject(removed, { fromSync: true })
   await delay(700)
   assert.equal(writes, 0)
+})
+
+test('永久删除写索引失败时原地回滚，回滚受阻时重启恢复完整作品', async (t) => {
+  const directory = await temporaryDirectory(t)
+  const store = await new Store(directory, { env: {} }).initialize()
+  const project = await store.createProject()
+  const data = Buffer.from('原始素材')
+  const asset = await store.asset(project.id, 'reference.png', data)
+  project.references.push(asset)
+  const trash = await store.setTrashed(project, true)
+  const record = 'project-deletions/' + project.id + '.json'
+  const rename = fs.rename.bind(fs)
+  const source = await fs.realpath(store.projectDirectory(project.id))
+  const busy = t.mock.method(fs, 'rename', (from, to) => {
+    if (from === source) throw new Error('模拟作品目录被占用')
+    return rename(from, to)
+  })
+  await assert.rejects(store.purgeProject(trash), /模拟作品目录被占用/u)
+  busy.mock.restore()
+  assert.equal(await store.readJson(record, null), null)
+  assert.deepEqual(await store.readAsset(project.id, asset), data)
+
+  const write = store.writeJson.bind(store)
+  t.mock.method(store, 'writeJson', (file, content) => {
+    if (file === 'index.json') throw new Error('模拟索引写入失败')
+    return write(file, content)
+  })
+
+  await assert.rejects(store.purgeProject(trash), /模拟索引写入失败/u)
+  assert.deepEqual(await store.readAsset(project.id, asset), data)
+  assert.equal(await store.readJson(record, null), null)
+  assert.deepEqual(store.listProjects({ trash: true }), [trash])
+
+  const lock = t.mock.method(fs, 'rename', (from, to) => {
+    if (to === store.projectDirectory(project.id)) throw new Error('模拟还原目录被占用')
+    return rename(from, to)
+  })
+  await assert.rejects(store.purgeProject(trash), /模拟索引写入失败/u)
+  lock.mock.restore()
+  assert.ok(store.unavailable.has(project.id))
+  const restored = await new Store(directory, { env: {} }).initialize()
+  assert.equal(restored.listProjects({ trash: true })[0].id, project.id)
+  assert.deepEqual(await restored.readAsset(project.id, asset), data)
+  assert.equal(await restored.readJson(record, null), null)
+  assert.deepEqual(await restored.readJson('index.json'), [project.id])
+})
+
+test('恢复删除事务时不覆盖同编号新作品，也不清理旧记录或未知目录', async (t) => {
+  const directory = await temporaryDirectory(t)
+  const store = await new Store(directory, { env: {} }).initialize()
+  const original = await store.createProject({ name: '删除前' })
+  const blocked = t.mock.method(store, 'removeProjectFiles', async () => {
+    throw new Error('模拟删除提交后暂存文件被占用')
+  })
+  await store.purgeProject(original, { fromSync: true })
+  blocked.mock.restore()
+  const saved = await store.importProject(original, [], original.id)
+  await store.applyPlan(saved, { ...saved.plan, name: '重新下载的版本' })
+
+  const legacyId = randomUUID()
+  const legacy = { name: '旧版删除记录', updatedAt: original.updatedAt }
+  await store.writeJson('project-deletions/' + legacyId + '.json', legacy)
+  const unknown = store.projectDirectory(legacyId) + '.purge.' + randomUUID()
+  await fs.mkdir(unknown)
+  await fs.writeFile(path.join(unknown, 'keep'), '无法确认归属')
+
+  const restored = await new Store(directory, { env: {} }).initialize()
+  assert.equal(restored.getProject(original.id).plan.name, '重新下载的版本')
+  assert.deepEqual(await restored.readJson('project-deletions/' + legacyId + '.json'), legacy)
+  assert.equal(await fs.readFile(path.join(unknown, 'keep'), 'utf8'), '无法确认归属')
 })
 
 test('并发素材操作失败后停止分派并等待正在处理的条目', async () => {

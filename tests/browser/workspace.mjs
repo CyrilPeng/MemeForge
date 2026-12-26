@@ -8,6 +8,7 @@ import { suiteRepairs } from './suite-repairs.mjs'
 import { directRepair } from './direct-repair.mjs'
 import { identityScores } from './identity-scores.mjs'
 import { gifTiming } from './gif-timing.mjs'
+import { materialVersions } from './material-versions.mjs'
 
 import { captionMerge, exportRevision, singleDownloadRevision } from './export-case.mjs'
 
@@ -19,6 +20,7 @@ const cases = {
   'direct-repair': directRepair,
   'identity-scores': identityScores,
   'gif-timing': gifTiming,
+  'material-versions': materialVersions,
   'export-revision': exportRevision,
   'single-download-revision': singleDownloadRevision,
   'caption-merge': captionMerge,

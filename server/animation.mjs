@@ -94,6 +94,7 @@ export async function renderStickerGif({
   onFrame,
   onStage,
   timing,
+  correction,
 }) {
   const beats = animation && [animation.start, animation.action, animation.peak, animation.loop]
   if (options.gifMode === 'storyboard') {
@@ -121,8 +122,14 @@ export async function renderStickerGif({
       `Draw one animation keyframe sheet for ONE chat sticker. Exactly ${columns} equal columns and ${rows} equal rows cover the whole canvas edge to edge, with exactly ${count} panels in left-to-right, top-to-bottom order. Keep each full drawing within the middle 76% of its cell; clean pure white or transparent throughout the sheet. No cell borders, text, glyphs or labels.`,
       'Match the character and material style of the first reference. Follow the timing below for the pose even if the reference shows a different phase of the movement. Lock the camera, the apparent size, and the positions of stationary parts. Draw the actual facial, limb, or prop change in each keyframe. Keep hands, prop ownership, colors and outlines consistent. Make neighboring poses continuous, including the transition back to the first pose. Give each frame a distinct pose or expression, and show the intermediate poses rather than duplicating a frame.',
       'The main action must be legible even at thumbnail size without speed lines. Keep both eyes in sync unless the action explicitly calls for a wink. For a blink, show a single continuous close and reopen, never alternating open and shut between adjacent frames. Small movements should visibly deform the moving part while its support stays anchored.',
+      'Use the same local coordinates inside every cell for stationary props and planted feet. Crossing to the next row continues the previous pose; never reset the framing or let a stationary object drift across a row. Trace the path of each held object, including the last-to-first transition. If an action consumes, releases or accumulates something, show a repeatable part of the gesture or a visible handoff. No sudden refills, vanished results or teleporting props.',
       `Character and resting composition: ${prompt}`,
       ...timeline,
+      ...(correction
+        ? [
+            `Correction for the entire cycle, including the seam. Override any conflicting pose above. Carry this correction through every affected keyframe: ${correction}`,
+          ]
+        : []),
       ...(inset
         ? [
             'Reframe each drawing to fix a previously clipped panel. Fit the entire pose and all props inside the central 60% of each cell, even if the reference crops a detail. Show incoming objects and handing paws as small, complete shapes floating beside the character. Keep a continuous empty margin around each panel.',

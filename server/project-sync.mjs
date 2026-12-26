@@ -51,6 +51,7 @@ const recordsSchema = z.record(
       .extend({ localRevision: z.number().int().nullish(), syncedAt: z.iso.datetime() })
       .optional(),
     conflict: conflictSchema.optional(),
+    copyFingerprint: projectDigestSchema.optional(),
   }),
 )
 const syncResolutionSchema = z.object({
@@ -73,6 +74,12 @@ function canonicalJson(value) {
       )
     return member
   })
+}
+
+// Both manifests include device-only data (drafts, history and series). A portable
+// project hash alone cannot tell whether a previous local copy still preserves it.
+function copyFingerprint(project, copy) {
+  return projectDigest(canonicalJson([project, copy]))
 }
 
 function readDocument(schema, bytes, subject) {
@@ -133,6 +140,13 @@ async function writeCatalog(client, catalog, id, previous, next) {
   })
 }
 
+async function readVerifiedAsset(store, id, file) {
+  const bytes = await store.readAsset(id, file)
+  if (bytes.length !== file.size || projectDigest(bytes) !== file.sha256)
+    throw webdavError('素材在同步期间发生变化，请重新同步。', 409)
+  return bytes
+}
+
 async function ensureRemoteAsset(client, file, readBytes) {
   const name = blobFile(file.sha256)
   const first = await client.head(name)
@@ -157,8 +171,6 @@ async function ensureRemoteAsset(client, file, readBytes) {
     for (let attempt = 0; attempt < 3; attempt++) {
       if (await complete(head)) return
       const bytes = await readBytes()
-      if (bytes.length !== file.size || projectDigest(bytes) !== file.sha256)
-        throw webdavError('素材在同步期间发生变化，请重新同步。', 409)
       const etag = head.status === 404 ? undefined : strongEtag(head.response)
       if (await client.put(name, bytes, { etag, token })) {
         if (!(await complete(await client.head(name))))
@@ -171,10 +183,8 @@ async function ensureRemoteAsset(client, file, readBytes) {
   })
 }
 
-async function localSnapshot(store, project, client, base) {
+async function localSnapshot(store, project, client, baseline) {
   // Immutable filenames must match the last common revision, not today's disk contents.
-  const baseline =
-    base && base.state !== 'deleted' ? await readRevision(client, project.id, base) : null
   const known = new Map((baseline?.assets ?? []).map((file) => [file.filename, file]))
   const snapshot = portableProject.parse(project)
   for (const [id, sticker] of Object.entries(snapshot.stickers)) {
@@ -382,7 +392,7 @@ export class ProjectSync {
       })
     }
     for (const [id, record] of Object.entries(this.records)) {
-      if (this.store.projects.has(id)) continue
+      if (this.store.projects.has(id) || this.store.unavailable.has(id)) continue
       const deletion = await this.store.readJson('project-deletions/' + id + '.json', null)
       const remote = data.projects[id]
       if (
@@ -415,7 +425,7 @@ export class ProjectSync {
     await forEachConcurrently(files, 3, async (file) => {
       let task = inflight.get(file.sha256)
       if (!task) {
-        task = ensureRemoteAsset(client, file, () => this.store.readAsset(id, file))
+        task = ensureRemoteAsset(client, file, () => readVerifiedAsset(this.store, id, file))
         inflight.set(file.sha256, task)
       }
       await task
@@ -424,7 +434,6 @@ export class ProjectSync {
   }
 
   async upload(client, catalog, id, local, remote) {
-    if (remote) await readRevision(client, id, remote)
     await this.ensureAssets(client, id, local)
     const entry = {
       ...local.info,
@@ -435,6 +444,8 @@ export class ProjectSync {
     await client.makeDirectory(client.directory + 'revisions/' + id + '/')
     if (!(await client.put(revisionFile(id, entry.revision), local.body, { json: true })))
       throw webdavError('无法创建新的工程版本，请重试。', 409)
+    // Publish only after the exact version other devices will read has passed validation.
+    await readRevision(client, id, entry)
     return (await writeCatalog(client, catalog, id, remote, entry)) ? entry : null
   }
 
@@ -468,49 +479,103 @@ export class ProjectSync {
 
   async saveConflict(id, base, local, remote) {
     const version = this.conflictVersion(id, local, remote)
-    const existing = this.records[id]?.conflict
-    const copyId = existing?.local.hash === version.hash ? existing.copyId : randomUUID()
+    const existing = this.records[id]
+    const sameLocal = existing?.conflict?.local.hash === version.hash
+    const copyId = sameLocal ? existing.conflict.copyId : randomUUID()
     const conflict = { local: version, remote, copyId }
-    await this.record(id, { base, conflict })
+    await this.record(id, {
+      base,
+      conflict,
+      copyFingerprint: sameLocal ? existing.copyFingerprint : undefined,
+    })
     return { status: 'conflict', conflict }
   }
 
   async copyConflict(project, local, copyId, signal) {
-    if (this.store.projects.has(copyId)) return copyId
     const store = this.store
     const snapshot = projectSnapshotSchema.parse(project)
-    const suffix = '（' + this.settings.deviceName.slice(0, 10) + '）'
-    snapshot.plan.name = snapshot.plan.name.slice(0, 20 - suffix.length) + suffix
+    // 系列资料只属于本机角色库，在创建本机冲突副本时单独保留。
+    if (project.series) snapshot.series = structuredClone(project.series)
     async function* files() {
       for (const file of local.snapshot.assets) {
         signal?.throwIfAborted()
-        yield [file.filename, await store.readAsset(project.id, file)]
+        yield [file.filename, await readVerifiedAsset(store, project.id, file)]
       }
     }
-    await store.importProject(snapshot, files(), copyId)
-    return copyId
+    return store.importProject(snapshot, files(), copyId, this.settings.deviceName)
+  }
+
+  async verifyCopyAssets(project, copy, files, signal) {
+    await forEachConcurrently(files, 3, async (file) => {
+      signal?.throwIfAborted()
+      const bytes = await this.store.readAsset(copy.id, file).catch((error) => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      if (bytes && projectDigest(bytes) === file.sha256) return
+      const source = await readVerifiedAsset(this.store, project.id, file)
+      await this.store.restoreAsset(copy.id, file.filename, source)
+    })
+  }
+
+  async preserveCopy(project, local, record, signal, withLocalProject, download) {
+    const { copyId } = record.conflict
+    const previous = this.store.projects.get(copyId)
+    const reusable =
+      previous &&
+      !previous.trashedAt &&
+      record.copyFingerprint &&
+      record.copyFingerprint === copyFingerprint(project, previous)
+    let copy = previous
+    if (!reusable) {
+      // A changed, discarded or unverified copy belongs to the user. Never replace it.
+      const newId =
+        previous || record.copyFingerprint || this.store.unavailable.has(copyId)
+          ? randomUUID()
+          : copyId
+      copy = await this.copyConflict(project, local, newId, signal)
+    }
+    // Hold the copy's edit guard until the original has been replaced or deleted.
+    return withLocalProject(copy.id, async (current) => {
+      if (current !== copy) throw webdavError('本机副本已变更，请重新同步。', 409)
+      if (reusable) {
+        await this.verifyCopyAssets(project, copy, local.snapshot.assets, signal)
+      } else {
+        await this.record(project.id, {
+          ...record,
+          conflict: { ...record.conflict, copyId: copy.id },
+          copyFingerprint: copyFingerprint(project, copy),
+        })
+      }
+      return download(copy.id)
+    })
   }
 
   sync(id, { connection, resolution }, signal, withLocalProject) {
     return this.exclusive(() => {
       if (connection !== this.scope) throw webdavError('同步连接已更换，请刷新云端作品。', 409)
       return withLocalProject(id, (project) =>
-        this.syncLocked(id, project, resolution, this.client(signal)),
+        this.syncLocked(id, project, resolution, this.client(signal), withLocalProject),
       )
     })
   }
 
-  async syncLocked(id, project, resolution, client) {
+  async syncLocked(id, project, resolution, client, withLocalProject) {
     if (this.store.unavailable.has(id))
       throw webdavError('这份作品的本机文件待恢复，请先从备份恢复或修复清单。', 409)
     const record = this.records[id]
     const base = record?.base
     const catalog = await readCatalog(client)
     let remote = catalog.data.projects[id]
+    const remoteAtBase = remote && base?.revision === remote.revision && base.hash === remote.hash
+    let verifiedRemote = false
     let local
     if (project) {
       this.progress = { id, phase: 'checking' }
-      local = await localSnapshot(this.store, project, client, base)
+      const baseline =
+        base && base.state !== 'deleted' ? await readRevision(client, id, base) : null
+      verifiedRemote =
+        baseline && remoteAtBase && base.name === remote.name && base.state === remote.state
+      local = await localSnapshot(this.store, project, client, baseline)
     } else if (record) {
       const deletion = await this.store.readJson('project-deletions/' + id + '.json', null)
       const source = deletion ?? (base?.state === 'deleted' ? base : undefined)
@@ -531,7 +596,7 @@ export class ProjectSync {
       return { status, state: next.state, copyId }
     }
     if (local && remote && local.info.hash === remote.hash) {
-      if (!project || base?.revision !== remote.revision) await readRevision(client, id, remote)
+      if (!verifiedRemote) await readRevision(client, id, remote)
       await this.ensureAssets(client, id, local)
       if ((await readCatalog(client)).data.projects[id]?.revision !== remote.revision)
         throw webdavError('核验期间云端版本已更新，请重新同步。', 409)
@@ -555,19 +620,18 @@ export class ProjectSync {
       ? resolution.choice !== 'local'
       : !local || local.info.hash === base?.hash
     if (pull) {
-      let copyId
+      const download = async (copyId) => {
+        const current = await this.download(client, id, remote, project)
+        return finish('downloaded', remote, current, copyId)
+      }
       if (freshChoice && resolution.choice === 'both') {
         if (!project) throw webdavError('本机仅有删除记录，请选择要保留的版本。', 409)
-        copyId = await this.copyConflict(project, local, record.conflict.copyId, client.signal)
+        return this.preserveCopy(project, local, record, client.signal, withLocalProject, download)
       }
-      const current = await this.download(client, id, remote, project)
-      return finish('downloaded', remote, current, copyId)
+      return download()
     }
-    if (
-      !remote ||
-      freshChoice ||
-      (base?.hash === remote.hash && base.revision === remote.revision)
-    ) {
+    if (!remote || freshChoice || remoteAtBase) {
+      if (remote && !verifiedRemote) await readRevision(client, id, remote)
       const saved = await this.upload(client, catalog, id, local, remote)
       if (saved) return finish('uploaded', saved, project)
       remote = (await readCatalog(client)).data.projects[id]

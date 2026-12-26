@@ -235,6 +235,11 @@ export class QuickGifJobs {
     return this.describe(job)
   }
 
+  interrupt() {
+    this.stopping = true
+    this.controller?.abort()
+  }
+
   async result(id) {
     if (id !== this.successfulId())
       throw Object.assign(new Error('动图还未生成。'), { status: 404 })
@@ -243,6 +248,7 @@ export class QuickGifJobs {
 
   launch(job, settings) {
     const controller = new AbortController()
+    if (this.stopping) controller.abort()
     this.controller = controller
     setImmediate(() => void this.run(job, settings, controller))
   }

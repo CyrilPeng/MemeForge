@@ -155,6 +155,7 @@ export async function fixture({ browser, root }, name, defer) {
       'direct-repair',
       'identity-scores',
       'gif-timing',
+      'material-versions',
     ].includes(name)
       ? await (await import('../sticker-fixtures.mjs')).seedLegacyProject(store)
       : await store.createProject({
@@ -162,6 +163,21 @@ export async function fixture({ browser, root }, name, defer) {
           count: 16,
           textMode: name === 'estimate-stale' ? 'text-only' : 'none',
         })
+  if (name === 'material-versions') {
+    const { materialSignature, rememberMaterial } = await import('../../server/versions.mjs')
+    a.wechatMode = true
+    for (const id of ['02', '04']) {
+      const png = a.stickers[id].png
+      rememberMaterial(a, 'cover', {
+        ...(await store.asset(a.id, 'cover.png', await store.readAsset(a.id, png))),
+        sourcePortraitId: a.selectedPortraitId,
+        signature: materialSignature(a.plan, 'cover', true),
+        materialSource: 'wechat',
+        wechat: true,
+      })
+    }
+    await store.saveProject(a)
+  }
   if (name === 'mobile') {
     a.messages = Array.from({ length: 16 }, (_, i) => ({
       id: crypto.randomUUID(),

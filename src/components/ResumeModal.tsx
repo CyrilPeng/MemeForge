@@ -1,41 +1,36 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { LoaderCircle, RotateCcw } from 'lucide-react'
-import { api, post } from '../api'
+import { ApiError, post } from '../api'
+import { useJobEstimate } from '../useJobEstimate'
 import { jobName } from '../constants'
 import type { Estimate, Job, Project } from '../types'
 import { describeEstimate, EstimateChange, replacementEstimate } from './GenerationModal'
 import Modal from './Modal'
 
 export default function ResumeModal({
-  projectId,
+  project,
+  onProjectChange,
   job,
   onStarted,
   onClose,
 }: {
-  projectId: string
+  project: Project
+  onProjectChange: (project: Project) => void
   job: Job
   onStarted: (result: { job: Job; project: Project }) => void
   onClose: () => void
 }) {
-  const route = `/projects/${projectId}/jobs/${job.id}/resume`
-  const [estimate, setEstimate] = useState<Estimate>()
+  const route = `/projects/${project.id}/jobs/${job.id}/resume`
+  const { estimate, estimating, error, setError, notice, acceptQuote } = useJobEstimate(
+    project,
+    onProjectChange,
+    route,
+  )
   const [previous, setPrevious] = useState<Estimate>()
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  useEffect(() => {
-    const controller = new AbortController()
-    void api<Estimate>(route + '/estimate', { method: 'POST', signal: controller.signal })
-      .then((value) => {
-        if (!controller.signal.aborted) setEstimate(value)
-      })
-      .catch((failure) => {
-        if (!controller.signal.aborted) setError((failure as Error).message)
-      })
-    return () => controller.abort()
-  }, [route])
 
   async function confirm() {
-    if (!estimate?.estimateId || busy) return
+    if (!estimate?.estimateId || busy || estimating) return
     setBusy(true)
     setError('')
     try {
@@ -46,7 +41,12 @@ export default function ResumeModal({
       const latest = replacementEstimate(failure)
       if (latest) {
         setPrevious(estimate)
-        setEstimate(latest)
+        const current =
+          failure instanceof ApiError && failure.data.project
+            ? (failure.data.project as Project)
+            : project
+        acceptQuote(latest, current)
+        onProjectChange(current)
       } else setError((failure as Error).message)
     } finally {
       setBusy(false)
@@ -70,7 +70,12 @@ export default function ResumeModal({
           {job.estimatedMode && ` · ${job.estimatedMode}`}
         </p>
       </div>
-      {estimate ? (
+      {notice && (
+        <p role="status" className="field-note">
+          {notice}
+        </p>
+      )}
+      {estimate && !estimating ? (
         <>
           <div className="estimate-box">
             <strong>本次续跑估算</strong>
@@ -114,6 +119,7 @@ export default function ResumeModal({
           className="button primary"
           disabled={
             busy ||
+            estimating ||
             !estimate?.estimateId ||
             !estimate.outputs ||
             estimate.needsImageConnection ||

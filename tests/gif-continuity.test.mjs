@@ -15,7 +15,8 @@ const palette = [
 // A stationary body with a separately animated arm, a badge and a loose prop.
 function animation(poses, repeat = 0) {
   const gif = gifenc.GIFEncoder()
-  for (const { x = 0, width = 100, arm = 75, badge = 3, body = 1, prop = true, blink } of poses) {
+  for (const pose of poses) {
+    const { x = 0, width = 100, arm = 75, badge = 3, body = 1, prop = true, blink, tray } = pose
     const pixels = new Uint8Array(240 * 240)
     function rect(left, top, w, h, color) {
       for (let y = top; y < top + h; y++) {
@@ -31,6 +32,7 @@ function animation(poses, repeat = 0) {
       rect(132, 76, 10, 10, 2)
     }
     if (prop) rect(174, 105, 25, 30, 2)
+    if (tray) rect(tray.x - x, tray.y ?? 184, tray.width ?? 60, 26, 2)
     gif.writeFrame(pixels, 240, 240, {
       palette,
       repeat,
@@ -88,6 +90,47 @@ test('完整平移和带有局部动作的往返运动可以区分', async () =>
   const poses = [0, 4, 7, 4, 0, -4, -7, -4].map((x) => ({ x }))
   assert.deepEqual(await inspect(poses), [['sway', 3]])
   assert.deepEqual(await inspect(poses.map(({ x }) => ({ x, arm: 95 + x * 3 }))), [])
+})
+
+// The character leans sideways over a stationary tray. A sheet offset shifts
+// both drawings, repeating from the first column on every new row.
+function storyboard(count, step, left) {
+  return Array.from({ length: count }, (_, i) => {
+    const offset = (i % 4) * step
+    const lean = Math.round(9 * Math.sin((Math.PI * i) / (count - 1)))
+    return { x: lean + offset, tray: { x: left + offset } }
+  })
+}
+
+test('多行分镜的主体和独立道具同步横跳只报告一条中等置信度的循环提示', async () => {
+  for (const poses of [storyboard(8, -3, 18), storyboard(12, 2, 168), storyboard(16, -4, 18)]) {
+    const findings = await inspectGifContinuity(animation(poses))
+    assert.equal(findings.length, 1)
+    const [{ code, frame, confidence, message }] = findings
+    assert.deepEqual([code, frame, confidence], ['loop', poses.length, 'medium'])
+    assert.match(message, /第 4 帧到第 5 帧/)
+    assert.ok(message.includes('第 ' + poses.length + ' 帧到第 1 帧'))
+  }
+})
+
+test('主动平移、道具独立移动、小装饰和单次播放不推断为换行漂移', async () => {
+  const poses = storyboard(8, -3, 18)
+  assert.deepEqual(await inspect(poses, -1), [])
+  assert.deepEqual(await inspect(poses.map(({ tray }) => ({ x: tray.x - 18, tray }))), [])
+  assert.deepEqual(await inspect(poses.map(({ tray }) => ({ tray }))), [])
+  const fixedTray = poses.map(({ x }) => ({ x, tray: { x: 18 } }))
+  assert.deepEqual(await inspect(fixedTray), [['jump', 1]])
+  const walk = [0, 6, 8, 6, 0, -6, -8, -6].map((x) => ({ x, tray: { x: 18 } }))
+  assert.deepEqual(await inspect(walk), [])
+  assert.deepEqual(
+    await inspect(poses.map(({ x, tray }) => ({ x, tray: { ...tray, width: 12 } }))),
+    [],
+  )
+  const lift = poses.map(({ x, tray }, i) => ({
+    x,
+    tray: { ...tray, y: 184 + Math.round(8 * Math.sin((Math.PI * i) / 7)) },
+  }))
+  assert.deepEqual(await inspect(lift), [])
 })
 
 test('整图旋转按像素识别，歪头和随摇摆独立运动的小道具保留为正常动作', async () => {

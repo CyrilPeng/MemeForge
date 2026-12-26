@@ -62,7 +62,7 @@ async function runStep(runner, context, item, queue, operation) {
     item.error = safeProviderError(error, context.settings)
   }
   job.progress++
-  await runner.store.saveProject(project)
+  await runner.saveProgress(project)
 }
 
 export async function runSuite(runner, context) {
@@ -124,10 +124,11 @@ export async function runSuite(runner, context) {
         plan: context.plan,
         onUsage,
         signal,
-        onDrafts: async (drafts) => {
+        // Each design step is at most one batch. Commit its drafts together
+        // with the step, outside the provider error/retry boundary.
+        onDrafts: (drafts) => {
           signal.throwIfAborted()
           Object.assign(project.animationDrafts, drafts)
-          await runner.store.saveProject(project)
         },
       })
       signal.throwIfAborted()

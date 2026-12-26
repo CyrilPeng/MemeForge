@@ -326,17 +326,35 @@ function requireReady(project, parameters, store) {
   }
 }
 
+const saveFailure = '未能保存任务结果，请检查本地数据目录。'
+const shutdownReason = new DOMException('服务正在关闭', 'AbortError')
+const interruptionMessage = '服务关闭时任务中断。已完成的素材已保留，可继续生成剩余项目。'
+
 export class JobRunner {
   constructor(store) {
     this.store = store
     this.queue = []
     this.controllers = new Map()
     this.pendingWrites = new Map()
-    this.runningLanes = new Set()
+    this.runningLanes = new Map()
+    this.stopping = false
   }
 
   get running() {
     return this.runningLanes.size > 0
+  }
+
+  interrupt() {
+    if (this.stopping) return
+    this.stopping = true
+    // Leave queued records on disk for Store.initialize to recover on restart.
+    for (const { job } of this.queue) this.controllers.delete(job.id)
+    this.queue.length = 0
+    for (const { job, controller } of this.runningLanes.values()) {
+      if (job.progress === job.total || controller.signal.aborted || !this.controllers.has(job.id))
+        continue
+      controller.abort(shutdownReason)
+    }
   }
 
   async create(project, parameters, { estimateId, resumeOf } = {}) {
@@ -368,6 +386,8 @@ export class JobRunner {
   }
 
   async enqueue(project, parameters, settings, estimate, { estimateId, resumeOf } = {}) {
+    if (this.stopping)
+      throw Object.assign(new Error('服务正在关闭，请在重启后再提交任务。'), { status: 503 })
     const job = {
       id: randomUUID(),
       projectId: project.id,
@@ -406,7 +426,7 @@ export class JobRunner {
     }
     project.jobs.unshift(job)
     this.controllers.set(job.id, controller)
-    const write = this.store.saveProject(project)
+    const write = this.saveProgress(project)
     this.pendingWrites.set(job.id, write)
     try {
       await write
@@ -417,7 +437,10 @@ export class JobRunner {
     } finally {
       this.pendingWrites.delete(job.id)
     }
-    if (controller.signal.aborted) return job
+    if (this.stopping) {
+      this.controllers.delete(job.id)
+      return job
+    }
     this.queue.push(context)
     setImmediate(() => {
       void this.drain(lane)
@@ -483,21 +506,35 @@ export class JobRunner {
   async cancel(project, id) {
     const job = project.jobs.find((item) => item.id === id)
     if (!job) throw Object.assign(new Error('找不到任务'), { status: 404 })
+    const controller = this.controllers.get(id)
+    // An enqueue can still roll back. Concurrent cancellations must also wait
+    // for the same terminal write before returning the project to the caller.
+    while (this.pendingWrites.has(id)) await this.pendingWrites.get(id)
     if (!['queued', 'running'].includes(job.status)) return job
     // Once all results have been accepted, a late cancel cannot undo them.
-    const controller = this.controllers.get(id)
     if (job.progress === job.total || !controller || controller.signal.aborted) return job
     controller.abort()
     if (job.status === 'queued') {
       const index = this.queue.findIndex((context) => context.job.id === id)
       if (index >= 0) this.queue.splice(index, 1)
-      for (const item of job.items) item.status = 'cancelled'
       await this.finish(project, job, 'cancelled')
       return job
     }
     job.cancelling = true
-    await this.store.saveProject(project)
+    this.touch(project)
     return job
+  }
+
+  async saveProgress(project) {
+    // Retry only the local write. Repeating an item could bill the user again.
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        await this.store.saveProject(project)
+        return
+      } catch (error) {
+        if (attempt === 2) throw new Error(saveFailure, { cause: error })
+      }
+    }
   }
 
   touch(project) {
@@ -508,42 +545,71 @@ export class JobRunner {
 
   // Publish the terminal status and its revision together. A client seeing a
   // finished job can immediately request a quote or edit the project.
-  async finish(project, job, status) {
+  async finish(project, job, status, error, interrupted = false) {
     this.controllers.delete(job.id)
-    const finished = { ...job, status, finishedAt: new Date().toISOString(), cancelling: false }
+    const items = job.items.map((item) =>
+      ['queued', 'running'].includes(item.status)
+        ? {
+            ...item,
+            status: status === 'cancelled' ? 'cancelled' : 'failed',
+            ...(interrupted && { error }),
+          }
+        : item,
+    )
+    const finished = {
+      ...job,
+      status,
+      items,
+      ...(interrupted && { interrupted: true }),
+      ...(error && { error }),
+      finishedAt: new Date().toISOString(),
+      cancelling: false,
+    }
     const snapshot = { ...project, jobs: project.jobs.map((j) => (j === job ? finished : j)) }
+    const write = this.saveProgress(snapshot)
+    this.pendingWrites.set(job.id, write)
     try {
-      await this.store.saveProject(snapshot)
+      await write
     } catch (error) {
-      Object.assign(job, finished, {
-        status: 'failed',
-        error: '未能保存任务结果，请检查本地数据目录。',
-      })
+      Object.assign(job, finished, { status: 'failed', error: saveFailure })
       throw error
+    } finally {
+      this.pendingWrites.delete(job.id)
     }
     Object.assign(job, finished)
     Object.assign(project, { ...snapshot, jobs: project.jobs })
   }
 
   async drain(lane) {
-    if (this.runningLanes.has(lane)) return
-    this.runningLanes.add(lane)
+    if (this.stopping || this.runningLanes.has(lane)) return
     try {
-      while (true) {
+      while (!this.stopping) {
         const index = this.queue.findIndex((context) => context.lane === lane)
         if (index < 0) return
         const [context] = this.queue.splice(index, 1)
+        this.runningLanes.set(lane, context)
+        const { project, job, controller, settings, writer } = context
+        let status, message
+        let interrupted = false
         try {
           await this.execute(context)
+          if (job.progress !== job.total) controller.signal.throwIfAborted()
+          status = job.succeeded === job.total ? 'completed' : job.succeeded ? 'partial' : 'failed'
+          if (status === 'failed')
+            message = job.items.find((item) => item.error)?.error || '生成失败，可以重新尝试。'
         } catch (error) {
-          context.job.status = 'failed'
-          context.job.error = safeProviderError(error, context.settings)
-          this.controllers.delete(context.job.id)
-          try {
-            await this.store.saveProject(context.project)
-          } catch {
-            console.error('作品保存未完成，请检查本地数据目录是否被占用。')
-          }
+          if (controller.signal.aborted)
+            await writer
+              .discardUnused()
+              .catch(() => console.error('未能清理已取消任务的未采用素材。'))
+          interrupted = controller.signal.reason === shutdownReason
+          status = controller.signal.aborted && !interrupted ? 'cancelled' : 'failed'
+          message = interrupted ? interruptionMessage : safeProviderError(error, settings)
+        }
+        try {
+          await this.finish(project, job, status, message, interrupted)
+        } catch {
+          console.error(saveFailure)
         }
       }
     } finally {
@@ -552,45 +618,25 @@ export class JobRunner {
   }
 
   async execute(context) {
-    const { project, job, settings, controller } = context
-    let status = 'failed'
+    const { project, job, settings } = context
     job.status = 'running'
     job.startedAt = new Date().toISOString()
-    try {
-      await this.store.saveProject(project)
-      if (job.kind === 'suite') await runSuite(this, context)
-      else {
-        const primaryItems = job.items.filter((item) => item.kind !== 'materials')
-        if (
-          job.kind === 'stickers' &&
-          settings.image.batchMode === 'grid' &&
-          context.plan.textMode !== 'text-only' &&
-          primaryItems.length > 1
-        )
-          await this.runGrids(context, primaryItems)
-        else await this.runItems(context, primaryItems)
-        await this.runItems(
-          context,
-          job.items.filter((item) => item.kind === 'materials'),
-        )
-      }
-      controller.signal.throwIfAborted()
-      status = job.succeeded === job.total ? 'completed' : job.succeeded ? 'partial' : 'failed'
-      if (status === 'failed')
-        job.error = job.items.find((item) => item.error)?.error || '生成失败，可以重新尝试。'
-    } catch (error) {
-      if (controller.signal.aborted)
-        await context.writer
-          .discardUnused()
-          .catch(() => console.error('未能清理已取消任务的未采用素材。'))
-      status = controller.signal.aborted ? 'cancelled' : 'failed'
-      job.error = safeProviderError(error, settings)
-      for (const item of job.items)
-        if (['running', 'queued'].includes(item.status))
-          item.status = controller.signal.aborted ? 'cancelled' : 'failed'
-    } finally {
-      await this.finish(project, job, status)
-    }
+    await this.saveProgress(project)
+    context.controller.signal.throwIfAborted()
+    if (job.kind === 'suite') return runSuite(this, context)
+    const primaryItems = job.items.filter((item) => item.kind !== 'materials')
+    if (
+      job.kind === 'stickers' &&
+      settings.image.batchMode === 'grid' &&
+      context.plan.textMode !== 'text-only' &&
+      primaryItems.length > 1
+    )
+      await this.runGrids(context, primaryItems)
+    else await this.runItems(context, primaryItems)
+    await this.runItems(
+      context,
+      job.items.filter((item) => item.kind === 'materials'),
+    )
   }
 
   async runItems(context, items) {
@@ -610,7 +656,7 @@ export class JobRunner {
         item.error = safeProviderError(error, settings)
       }
       job.progress++
-      await this.store.saveProject(project)
+      await this.saveProgress(project)
     }
   }
 
@@ -895,6 +941,7 @@ export class JobRunner {
         item.status = 'running'
       })
       this.touch(project)
+      let sheet, asset
       try {
         const columns = Math.ceil(group.length / 2)
         const rows = Math.ceil(group.length / columns)
@@ -915,38 +962,36 @@ export class JobRunner {
           const artwork = await prepareArtwork(source)
           return { artwork, cells: gridCells(artwork, group.length, columns) }
         }
-        const { artwork, cells } = drawing
-          ? await drawing.run(group, requestSheet)
-          : await requestSheet()
-        const asset = await saveArtworkSource(
+        sheet = drawing ? await drawing.run(group, requestSheet) : await requestSheet()
+        asset = await saveArtworkSource(
           context.writer,
           project.id,
           'sticker-sheet.png',
-          artwork,
+          sheet.artwork,
         )
-        for (const [index, item] of group.entries()) {
-          controller.signal.throwIfAborted()
-          try {
-            await this.saveGridCell(context, item, artwork, asset, cells[index])
-            item.status = 'completed'
-            job.succeeded++
-          } catch (error) {
-            if (controller.signal.aborted) throw error
-            item.status = 'failed'
-            item.error = safeProviderError(error, context.settings)
-          }
-          job.progress++
-          await this.store.saveProject(project)
-        }
       } catch (error) {
         if (controller.signal.aborted) throw error
-        for (const item of group)
-          if (item.status !== 'completed') {
-            item.status = 'failed'
-            item.error = safeProviderError(error, context.settings)
-            job.progress++
-          }
-        await this.store.saveProject(project)
+        for (const item of group) {
+          item.status = 'failed'
+          item.error = safeProviderError(error, context.settings)
+          job.progress++
+        }
+        await this.saveProgress(project)
+        continue
+      }
+      for (const [index, item] of group.entries()) {
+        controller.signal.throwIfAborted()
+        try {
+          await this.saveGridCell(context, item, sheet.artwork, asset, sheet.cells[index])
+          item.status = 'completed'
+          job.succeeded++
+        } catch (error) {
+          if (controller.signal.aborted) throw error
+          item.status = 'failed'
+          item.error = safeProviderError(error, context.settings)
+        }
+        job.progress++
+        await this.saveProgress(project)
       }
     }
   }

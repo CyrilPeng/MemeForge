@@ -5,7 +5,12 @@ import { z } from 'zod'
 import { captionEditBase, mergeCaptionEdit } from '../../shared/sticker-download.mjs'
 import { checkImage } from '../images.mjs'
 import { MATERIAL_SPECS } from '../specs.mjs'
-import { confirmImportedMaterial, reconcileVersions } from '../versions.mjs'
+import {
+  confirmImportedMaterial,
+  materialVersionIssue,
+  reconcileVersions,
+  selectMaterialVersion,
+} from '../versions.mjs'
 import { readImageUpload } from '../sticker-assets.mjs'
 import {
   animationSchema,
@@ -20,6 +25,7 @@ import { designStickerAnimations, planWithProvider, safeProviderError } from '..
 import {
   createProjectBackup,
   importProjectBackup,
+  projectAssetIdSchema,
   readProjectArchive,
   PROJECT_BACKUP_LIMIT,
   PROJECT_BACKUP_MANIFEST,
@@ -43,9 +49,28 @@ const captionPreferencesBody = z.object({
     .optional(),
 })
 
+const materialEdit = z.object({
+  assetId: projectAssetIdSchema,
+  revision: z.number().int().nonnegative(),
+})
+const materialRestore = materialEdit.extend({ assetId: projectAssetIdSchema.nullable() })
+
+async function materialImageIssue(store, project, spec, wechat) {
+  let info
+  try {
+    const bytes = await store.readAsset(project.id, project.materials[spec.id])
+    info = await checkImage(bytes, spec.width, spec.height)
+  } catch {
+    return spec.name + '须为可读取的 ' + spec.width + '×' + spec.height + ' PNG。'
+  }
+  if (wechat && info.transparent !== spec.wechat.transparent)
+    return spec.name + '的透明背景不符合微信要求。'
+}
+
 export function registerProjects(app, context) {
   const {
     store,
+    checkProjectRevision,
     runner,
     quickGif,
     webdav,
@@ -147,9 +172,7 @@ export function registerProjects(app, context) {
     const spec = MATERIAL_SPECS.find((entry) => entry.id === request.params.materialId)
     if (!spec) return response.status(404).json({ error: '找不到这项物料。' })
     const project = store.getProject(request.params.id)
-    const { assetId, revision } = z
-      .object({ assetId: z.uuid(), revision: z.number().int().nonnegative() })
-      .parse(request.body)
+    const { assetId, revision } = materialEdit.parse(request.body)
     await editProject(project, async () => {
       const updated = structuredClone(project)
       if (
@@ -158,23 +181,50 @@ export function registerProjects(app, context) {
         !confirmImportedMaterial(updated, spec.id)
       )
         return response.status(409).json({ error: '物料或作品已更新，请核对当前预览。', project })
-      const asset = updated.materials[spec.id]
-      const bytes = await store.readAsset(project.id, asset)
-      let info
-      try {
-        info = await checkImage(bytes, spec.width, spec.height)
-      } catch {
-        return response
-          .status(422)
-          .json({ error: spec.name + '须为可读取的 ' + spec.width + '×' + spec.height + ' PNG。' })
-      }
-      if (info.transparent !== spec.wechat.transparent)
-        return response.status(422).json({ error: spec.name + '的透明背景不符合微信要求。' })
+      const issue = await materialImageIssue(store, updated, spec, true)
+      if (issue) return response.status(422).json({ error: issue })
       await store.saveProject(updated)
       Object.assign(project, updated)
       response.json(project)
     })
   })
+  app.get('/api/projects/:id/materials/:materialId/versions', (request, response) => {
+    const spec = MATERIAL_SPECS.find((entry) => entry.id === request.params.materialId)
+    if (!spec) return response.status(404).json({ error: '找不到这项物料。' })
+    const project = store.getProject(request.params.id)
+    if (request.query.revision !== String(project.revision))
+      return response.status(409).json({ error: '作品已更新，请核对当前预览。', project })
+    // The client already has the history. Resolve eligibility against exactly its snapshot.
+    const issues = {}
+    for (const version of project.materialVersions[spec.id] ?? [])
+      issues[version.id] = materialVersionIssue(project, spec.id, version)
+    response.json({ issues })
+  })
+  app.post(
+    '/api/projects/:id/materials/:materialId/versions/:versionId',
+    async (request, response) => {
+      const spec = MATERIAL_SPECS.find((entry) => entry.id === request.params.materialId)
+      if (!spec) return response.status(404).json({ error: '找不到这项物料。' })
+      const project = store.getProject(request.params.id)
+      const { assetId, revision } = materialRestore.parse(request.body)
+      await editProject(project, async () => {
+        if (revision !== project.revision || assetId !== (project.materials[spec.id]?.id ?? null))
+          return response.status(409).json({ error: '物料或作品已更新，请核对当前预览。', project })
+        const updated = structuredClone(project)
+        const version = updated.materialVersions[spec.id]?.find(
+          ({ id }) => id === request.params.versionId,
+        )
+        if (!version) return response.status(404).json({ error: '找不到这项物料的历史版本。' })
+        selectMaterialVersion(updated, spec.id, version)
+        if (version.id === assetId) return response.json(project)
+        const issue = await materialImageIssue(store, updated, spec, updated.wechatMode)
+        if (issue) return response.status(422).json({ error: issue })
+        await store.saveProject(updated)
+        Object.assign(project, updated)
+        response.json(project)
+      })
+    },
+  )
   app.post('/api/projects/:id/copy', async (request, response) => {
     const project = store.getProject(request.params.id)
     const { name } = z.object({ name: z.string().trim().min(1).max(20) }).parse(request.body)
@@ -224,54 +274,58 @@ export function registerProjects(app, context) {
       )
     })
   })
-  app.post('/api/projects/:id/animation-designs', async (request, response) => {
-    const project = store.getProject(request.params.id)
-    ensureIdle(project)
-    const ids = new Set(
-      z
-        .array(z.string().regex(/^\d{2}$/))
-        .min(1)
-        .max(24)
-        .parse(request.body?.ids),
-    )
-    const stickers = project.plan.stickers.filter(({ id }) => ids.has(id))
-    if (stickers.length !== ids.size)
-      return response.status(400).json({ error: '找不到要设计的表情。' })
-    const version = settingsVersionSchema.parse(request.body.settingsVersion)
-    if (version && !matchesSettingsVersion(version, store.settingsClock))
-      return response.status(409).json({ error: settingsChanged })
-    const settings = structuredClone(store.settings)
-    if (!supportsPlanning(settings))
-      return response.status(400).json({ error: '自动设计需要在「模型连接」配置 LLM。' })
-    const signal = abortOnClose(response)
-    chatting.add(project.id)
-    try {
-      const ready = Object.fromEntries(
-        stickers.flatMap(({ id, animation }) => {
-          const design = animation ?? project.animationDrafts[id]
-          return design ? [[id, design]] : []
-        }),
+  app.post(
+    '/api/projects/:id/animation-designs',
+    checkProjectRevision,
+    async (request, response) => {
+      const project = store.getProject(request.params.id)
+      ensureIdle(project)
+      const ids = new Set(
+        z
+          .array(z.string().regex(/^\d{2}$/))
+          .min(1)
+          .max(24)
+          .parse(request.body?.ids),
       )
-      const pending = stickers.filter(({ id }) => !ready[id])
-      const designs = await designStickerAnimations({
-        settings,
-        signal,
-        plan: project.plan,
-        stickers: pending,
-        onDrafts: async (drafts) => {
-          Object.assign(project.animationDrafts, drafts)
-          await store.saveProject(project)
-        },
-        onUsage: async (record) => {
-          project.usage.unshift({ ...record, id: randomUUID() })
-          await store.saveProject(project)
-        },
-      })
-      if (!signal.aborted) response.json({ ...ready, ...designs })
-    } finally {
-      chatting.delete(project.id)
-    }
-  })
+      const stickers = project.plan.stickers.filter(({ id }) => ids.has(id))
+      if (stickers.length !== ids.size)
+        return response.status(400).json({ error: '找不到要设计的表情。' })
+      const version = settingsVersionSchema.parse(request.body.settingsVersion)
+      if (version && !matchesSettingsVersion(version, store.settingsClock))
+        return response.status(409).json({ error: settingsChanged })
+      const settings = structuredClone(store.settings)
+      if (!supportsPlanning(settings))
+        return response.status(400).json({ error: '自动设计需要在「模型连接」配置 LLM。' })
+      const signal = abortOnClose(response)
+      chatting.add(project.id)
+      try {
+        const ready = Object.fromEntries(
+          stickers.flatMap(({ id, animation }) => {
+            const design = animation ?? project.animationDrafts[id]
+            return design ? [[id, design]] : []
+          }),
+        )
+        const pending = stickers.filter(({ id }) => !ready[id])
+        const designs = await designStickerAnimations({
+          settings,
+          signal,
+          plan: project.plan,
+          stickers: pending,
+          onDrafts: async (drafts) => {
+            Object.assign(project.animationDrafts, drafts)
+            await store.saveProject(project)
+          },
+          onUsage: async (record) => {
+            project.usage.unshift({ ...record, id: randomUUID() })
+            await store.saveProject(project)
+          },
+        })
+        if (!signal.aborted) response.json({ ...ready, ...designs })
+      } finally {
+        chatting.delete(project.id)
+      }
+    },
+  )
   app.put('/api/projects/:id/animation-designs', async (request, response) => {
     const project = store.getProject(request.params.id)
     await editProject(project, async () => {
@@ -309,6 +363,10 @@ export function registerProjects(app, context) {
     const series =
       project.series && project.characterLocked && project.plan.textMode !== 'text-only'
     const portrait = store.activePortrait(project)
+    if (!seriesDraft && revision !== undefined && project.revision !== revision)
+      return response
+        .status(409)
+        .json({ error: '作品已更新，请核对最新方案和参考图后再发送。', project })
     if (seriesDraft && (!series || !portrait || project.planDraft || project.revision !== revision))
       return response.status(409).json({ error: '作品或定妆已更新，请核对当前清单。', project })
     if (

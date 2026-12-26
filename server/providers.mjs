@@ -270,7 +270,7 @@ async function requestAnimationBatch({ settings, plan, batch, action, signal, on
       {
         role: 'system',
         content:
-          '给每张聊天表情单独设计一个能体现文案的循环动作，优先遵循用户明确指定的动作。四个节点依次是起手 start、动作 action、最清楚的一拍 peak、衔接首格 loop。每个节点用一两句中文写清哪只爪、哪个五官或哪个道具如何变化。镜头固定，留有动作空间，保持同一角色、服饰和道具。避免让整张图平移、缩放或摇摆。小动作也应在缩略图中看得出位移和形变，不依赖动线。除非明确要求眨单眼，双眼同步开合。每张表情用自己的动作，只输出 JSON 对象，键为原表情 ID，值为含 start、action、peak、loop 四个字符串及节奏建议 pace 的对象。pace 按动作选 brisk（奔跑、打颤）、normal（普通手势）、gentle（安慰、递物）、slow（睡觉、呼吸），只用这四个英文标识之一。',
+          '给每张聊天表情单独设计一个能体现文案的循环动作，优先遵循用户明确指定的动作。四个节点依次是起手 start、动作 action、最清楚的一拍 peak、衔接首格 loop。每个节点用一两句中文写清哪只爪、哪个五官或哪个道具如何变化。镜头固定，留有动作空间，保持同一角色、服饰和道具。每张先选一个稳定锚点（如脚底、桌沿或静置道具），写清哪个部位保持原位。把末格接回首格再核对一次：道具数量、握持位置和画面中累积的变化都要能自然衔接。吃完、送出、堆积等不可逆动作优先表现即将完成的一刻和可反复的反应，或利用明确的遮挡、换物过渡；不要让物体凭空补回、成品突然清空或把动作机械倒放。避免让整张图平移、缩放或摇摆。小动作也应在缩略图中看得出位移和形变，不依赖动线。除非明确要求眨单眼，双眼同步开合。每张表情用自己的动作，只输出 JSON 对象，键为原表情 ID，值为含 start、action、peak、loop 四个字符串及节奏建议 pace 的对象。pace 按动作选 brisk（奔跑、打颤）、normal（普通手势）、gentle（安慰、递物）、slow（睡觉、呼吸），只用这四个英文标识之一。',
       },
       {
         role: 'user',
@@ -327,13 +327,47 @@ export async function designStickerAnimations({ stickers, onDrafts, ...context }
   return designs
 }
 
-export async function chatContent({ settings, messages, signal, label, onUsage }) {
+export async function chatContent({
+  settings,
+  messages,
+  signal,
+  label,
+  onUsage,
+  outputLimit = 6000,
+}) {
   const provider = settings.chat
   if (!provider.baseUrl || !provider.model)
     throw Object.assign(new Error('请在「模型连接」填写 LLM 的基础地址和模型名称。'), {
       status: 400,
     })
   const extra = JSON.parse(provider.extraBody || '{}')
+  const field =
+    provider.protocol === 'anthropic'
+      ? 'max_tokens'
+      : provider.protocol === 'responses'
+        ? 'max_output_tokens'
+        : provider.maxTokensField
+  const limit = extra[field] ?? outputLimit
+  if (!Number.isSafeInteger(limit) || limit < 1)
+    throw Object.assign(new Error('模型附加参数中的 ' + field + ' 须为正整数。'), { status: 400 })
+  function checkCompletion(result) {
+    if (
+      result.stop_reason === 'max_tokens' ||
+      result.choices?.[0]?.finish_reason === 'length' ||
+      result.incomplete_details?.reason === 'max_output_tokens'
+    )
+      throw Object.assign(
+        new Error(
+          label +
+            '的模型输出已达长度上限，结果不完整。请在模型附加参数中提高 ' +
+            field +
+            '（当前 ' +
+            limit +
+            '），或改用支持更长输出的模型。',
+        ),
+        { status: 502 },
+      )
+  }
   if (provider.protocol === 'anthropic') {
     const result = await requestJson(endpoint(provider.baseUrl, 'messages'), {
       settings,
@@ -345,7 +379,7 @@ export async function chatContent({ settings, messages, signal, label, onUsage }
       body: {
         ...extra,
         model: provider.model,
-        max_tokens: extra.max_tokens ?? 6000,
+        max_tokens: limit,
         stream: false,
         system: messages
           .filter(({ role }) => role === 'system')
@@ -373,6 +407,7 @@ export async function chatContent({ settings, messages, signal, label, onUsage }
           })),
       },
     })
+    checkCompletion(result)
     return (result.content || [])
       .filter(({ type }) => type === 'text')
       .map(({ text }) => text)
@@ -384,7 +419,7 @@ export async function chatContent({ settings, messages, signal, label, onUsage }
       ...extra,
       model: provider.model,
       stream: false,
-      max_output_tokens: 6000,
+      max_output_tokens: limit,
       input: messages.map((item) => ({
         role: item.role,
         content:
@@ -404,7 +439,7 @@ export async function chatContent({ settings, messages, signal, label, onUsage }
       model: provider.model,
       messages,
       stream: false,
-      [provider.maxTokensField]: 6000,
+      [field]: limit,
       ...(provider.structuredOutput ? { response_format: { type: 'json_object' } } : {}),
     }
   }
@@ -415,6 +450,7 @@ export async function chatContent({ settings, messages, signal, label, onUsage }
     ),
     { settings, provider, body, signal, kind: 'chat', label, onUsage },
   )
+  checkCompletion(result)
   const content =
     provider.protocol === 'responses'
       ? result.output_text ||

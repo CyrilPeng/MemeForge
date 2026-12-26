@@ -3,6 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
+import { wechatNameError } from '../shared/sticker-download.mjs'
 import { defaultPlan, selectedAppreciationIds } from './specs.mjs'
 import { initialSettings, planSchema, settingsSchema } from './schemas.mjs'
 import { inheritIgnores } from './review-decisions.mjs'
@@ -16,16 +17,26 @@ import {
 } from './versions.mjs'
 
 const interruptedJobMessage = '服务已重启。已完成的图片已保存，可重新生成剩余项目。'
-const importSuffix = '（导入）'
 const nameLimit = 20
+const stagedPurge = /^([a-z0-9-]{1,80})\.purge\.([0-9a-f-]{36})$/i
+const deletionFile = (id) => 'project-deletions/' + id + '.json'
 
 // 名称上限按 planSchema 的 20 个 UTF-16 码元计，超长时截断原名再接后缀。
-function importedProjectName(name) {
-  const head = name.slice(0, nameLimit - importSuffix.length)
+function truncateName(name, limit) {
+  const head = name.slice(0, limit)
   // 截断不能拆开代理对，否则名称里会留下半个字符。
   const safe = /[\uD800-\uDBFF]$/.test(head) ? head.slice(0, -1) : head
-  const trimmed = safe.trim()
-  return trimmed ? trimmed + importSuffix : importSuffix
+  return safe.trim()
+}
+
+function importedProjectName(name, names, device) {
+  if (!device && !names.has(name)) return name
+  const label = device ? truncateName(device, 10) : '导入'
+  for (let i = 1; ; i++) {
+    const suffix = '（' + label + (i === 1 ? '' : i) + '）'
+    const candidate = truncateName(name, nameLimit - suffix.length) + suffix
+    if (!names.has(candidate)) return candidate
+  }
 }
 
 // 名称参与横幅、封面等物料签名，改名后只同步原本与旧方案一致的签名，避免素材被误判为过期。
@@ -111,6 +122,7 @@ export class Store {
       await this.readJson('settings.json', initialSettings(this.env)),
     )
     const ids = await this.readJson('index.json', null)
+    if (Array.isArray(ids)) await this.recoverPurges(new Set(ids))
     for (const id of ids ?? []) {
       this.assertId(id)
       try {
@@ -125,6 +137,7 @@ export class Store {
         )
           throw new Error('作品清单无效')
         planSchema.parse(project.plan) // Validate without replacing unrecognized local metadata.
+        const before = JSON.stringify(project)
         project.wechatMode ??= false
         project.wechatAppreciationIds ??= selectedAppreciationIds(project)
         project.planRevision ??= 0
@@ -151,7 +164,8 @@ export class Store {
         }
         if (interrupted || bannerChanged || captionsChanged)
           project.revision = (project.revision || 0) + 1
-        await this.writeJson(`projects/${id}/project.json`, project)
+        if (JSON.stringify(project) !== before)
+          await this.writeJson(`projects/${id}/project.json`, project)
         this.projects.set(id, project)
       } catch {
         // Retain both the index entry and original files for recovery.
@@ -363,7 +377,7 @@ export class Store {
     return update
   }
 
-  async importProject(snapshot, files, id = randomUUID()) {
+  async importProject(snapshot, files, id = randomUUID(), device) {
     if (this.unavailable.has(id) || this.projects.has(id))
       throw Object.assign(new Error('作品编号已被占用，请另存为新作品。'), { status: 409 })
     const project = { ...snapshot, id, revision: 0 }
@@ -372,12 +386,14 @@ export class Store {
     migrateImportedCaptions(project)
     reconcileWechatBanner(project)
     // 同名作品并存时无法分辨，导入件追加后缀；改名必须晚于上面的物料核对。
-    if (
-      typeof project.plan?.name === 'string' &&
-      [...this.projects.values()].some((item) => item?.plan?.name === project.plan.name)
-    ) {
+    const names = new Set([...this.projects.values()].map((item) => item.plan.name))
+    const name = importedProjectName(project.plan.name, names, device)
+    if (name !== project.plan.name) {
       const previousPlan = project.plan
-      project.plan = { ...previousPlan, name: importedProjectName(previousPlan.name) }
+      project.plan = { ...previousPlan, name }
+      // Keep the valid implicit WeChat title separate from the library suffix.
+      if (project.wechatMode && !previousPlan.wechatName && !wechatNameError(previousPlan.name))
+        project.plan.wechatName = previousPlan.name
       rebindMaterialSignatures(project, previousPlan)
     }
     const directory = path.join(this.projectDirectory(project.id), 'assets')
@@ -405,6 +421,7 @@ export class Store {
       revision: previous?.revision ?? 0,
       planRevision: (previous?.planRevision ?? 0) + 1,
       planDraft: previous?.planDraft,
+      series: previous?.series,
       trashedAt: trashDate,
       messages: previous?.messages ?? [],
       jobs:
@@ -456,38 +473,99 @@ export class Store {
     this.discardScheduledSave(project.id)
     const directory = this.projectDirectory(project.id)
     const removal = this.queueWrite(directory, async () => {
-      await this.writeJson('project-deletions/' + project.id + '.json', {
+      const { id } = project
+      const source = await this.checkedProjectDirectory(id)
+      if (!source || this.projects.get(id) !== project)
+        throw Object.assign(new Error('作品已变更，请刷新后重试。'), { status: 409 })
+      const purgeId = randomUUID()
+      const staged = source + '.purge.' + purgeId
+      await this.writeJson(deletionFile(id), {
         name: project.plan.name,
         updatedAt: new Date().toISOString(),
+        purgeId,
       })
-      await this.removeProjectFiles(project.id)
-      await this.updateProjectIndex(project, true)
+      // The index is the commit point. Keep the entire directory intact until it is durable.
+      try {
+        await fs.rename(source, staged)
+      } catch (error) {
+        await fs.unlink(path.join(this.directory, deletionFile(id))).catch(() => {})
+        throw error
+      }
+      try {
+        await this.updateProjectIndex(project, true)
+      } catch (error) {
+        try {
+          await this.rollbackPurge(id, staged)
+        } catch {
+          // Don't let another write recreate the directory before recovery at startup.
+          this.projects.delete(id)
+          this.unavailable.add(id)
+        }
+        throw error
+      }
+      // A file lock can delay cleanup, but cannot undo an already committed deletion.
+      await this.removeProjectFiles(id, purgeId).catch(() => {})
     })
     await removal
     if (this.writeQueues.get(directory)?.tail === removal) this.writeQueues.delete(directory)
   }
 
-  async removeProjectFiles(id) {
+  async rollbackPurge(id, staged) {
+    const destination = this.projectDirectory(id)
+    const exists = await fs.lstat(destination).catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (exists) throw new Error('原位置已有作品，已保留两份目录。')
+    await fs.rename(staged, destination)
+    await fs.unlink(path.join(this.directory, deletionFile(id))).catch(() => {})
+  }
+
+  async recoverPurges(index) {
+    // A malformed index cannot establish that a deletion was committed.
+    for (const id of index) this.assertId(id)
+    const folders = await fs.readdir(path.join(this.directory, 'projects'), { withFileTypes: true })
+    for (const folder of folders) {
+      const match = folder.isDirectory() && stagedPurge.exec(folder.name)
+      if (!match) continue
+      const [, id, purgeId] = match
+      try {
+        const deletion = await this.readJson(deletionFile(id), null)
+        if (deletion?.purgeId !== purgeId) continue
+        if (index.has(id)) {
+          const staged = await this.checkedProjectDirectory(id, purgeId)
+          if (staged) await this.rollbackPurge(id, staged)
+        } else await this.removeProjectFiles(id, purgeId)
+      } catch {
+        // Keep the staged files for retry. Indexed projects still go through normal loading.
+      }
+    }
+  }
+
+  async checkedProjectDirectory(id, purgeId) {
     const root = path.join(await fs.realpath(this.directory), 'projects')
+    const target = this.projectDirectory(id) + (purgeId ? '.purge.' + purgeId : '')
     let directory
     try {
-      directory = await fs.realpath(this.projectDirectory(id))
+      directory = await fs.realpath(target)
     } catch (error) {
       if (error.code === 'ENOENT') return
       throw error
     }
-    if (path.dirname(directory) !== root || path.basename(directory) !== id)
+    if (path.dirname(directory) !== root || path.basename(directory) !== path.basename(target))
       throw Object.assign(new Error('无法确认作品文件夹的位置。'), { status: 409 })
-    // Keep the project record available for retry if file removal is interrupted.
     const assets = path.join(directory, 'assets')
     try {
       if ((await fs.realpath(assets)) !== assets)
         throw Object.assign(new Error('无法确认素材文件夹的位置。'), { status: 409 })
-      await fs.rm(assets, { recursive: true, force: true, maxRetries: 3 })
     } catch (error) {
       if (error.code !== 'ENOENT') throw error
     }
-    await fs.rm(directory, { recursive: true, force: true, maxRetries: 3 })
+    return directory
+  }
+
+  async removeProjectFiles(id, purgeId) {
+    const directory = await this.checkedProjectDirectory(id, purgeId)
+    if (directory) await fs.rm(directory, { recursive: true, force: true, maxRetries: 3 })
   }
 
   // 进度与用量这类中间状态合并落盘，避免每完成一帧就重写整份作品。

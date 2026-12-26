@@ -28,6 +28,7 @@ import {
   Zap,
 } from 'lucide-react'
 import Artwork from './Artwork'
+import MaterialHistory from './MaterialHistory'
 import { formatTime, jobName, JOB_STATES, retryJobParameters } from '../constants'
 import type { Job, JobParameters, MaterialSpec, Project, ProjectSummary } from '../types'
 
@@ -256,6 +257,8 @@ export function MaterialsPanel({
   focusMaterial,
   onMaterialFocused,
   onConfirmMaterial,
+  onRestoreMaterial,
+  onProjectChange,
   onGenerate,
   onExport,
   onWechatModeChange,
@@ -266,10 +269,13 @@ export function MaterialsPanel({
   focusMaterial?: string
   onMaterialFocused: () => void
   onConfirmMaterial: (id: string) => void
+  onRestoreMaterial: (id: string, versionId: string) => Promise<void>
+  onProjectChange: (project: Project) => void
   onGenerate: (parameters: JobParameters) => void
   onExport: () => void
   onWechatModeChange: (enabled: boolean, appreciationIds?: string[]) => void
 }) {
+  const [history, setHistory] = useState<MaterialSpec>()
   const textOnly = project.plan.textMode === 'text-only'
   useEffect(() => {
     if (!focusMaterial) return
@@ -479,10 +485,32 @@ export function MaterialsPanel({
               {appreciation && !optional.has(spec.id) && (
                 <p className="material-guidance">先在上方勾选这项赞赏物料。</p>
               )}
+              {project.materialVersions?.[spec.id]?.some((version) => version.id !== asset?.id) && (
+                <button
+                  className="material-history-toggle"
+                  aria-label={spec.name + '历史版本'}
+                  aria-haspopup="dialog"
+                  disabled={busy}
+                  onClick={() => setHistory(spec)}
+                >
+                  <History aria-hidden="true" size={14} />
+                  历史版本
+                </button>
+              )}
             </article>
           )
         })}
       </div>
+      {history && (
+        <MaterialHistory
+          project={project}
+          spec={history}
+          busy={busy}
+          onChange={onProjectChange}
+          onRestore={onRestoreMaterial}
+          onClose={() => setHistory(undefined)}
+        />
+      )}
       <div className="export-nudge">
         <span className="export-nudge-icon">
           <FolderHeart aria-hidden="true" size={27} />

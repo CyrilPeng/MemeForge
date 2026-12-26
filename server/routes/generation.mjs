@@ -16,35 +16,15 @@ async function sendJob(response, project, pending) {
       code: error.code,
       error: error.message,
       estimate: error.estimate,
+      project,
     })
   }
 }
 
 export function registerGeneration(app, context) {
-  const {
-    store,
-    runner,
-    quickGif,
-    webdav,
-    env,
-    authentication,
-    chatting,
-    editing,
-    ensureIdle,
-    editProject,
-    prepareArtworkPreview,
-    abortOnClose,
-    sendGifReview,
-  } = context
-  app.post('/api/projects/:id/suite/estimate', (request, response) => {
+  const { store, runner, ensureIdle, editProject, checkProjectRevision } = context
+  app.post('/api/projects/:id/suite/estimate', checkProjectRevision, (request, response) => {
     const project = store.getProject(request.params.id)
-    const revision = request.get('If-Match')
-    if (revision !== undefined && revision !== '"' + project.revision + '"')
-      return response.status(409).json({
-        code: 'project_changed',
-        error: '作品已更新，请核对最新素材后再确认。',
-        project,
-      })
     response.json(estimateSuite(project, suiteSchema.parse(request.body), store.settings))
   })
   app.post('/api/projects/:id/suite', async (request, response) => {
@@ -129,7 +109,7 @@ export function registerGeneration(app, context) {
       response.json(project)
     })
   })
-  app.post('/api/projects/:id/estimate', (request, response) => {
+  app.post('/api/projects/:id/estimate', checkProjectRevision, (request, response) => {
     const project = store.getProject(request.params.id)
     response.json(estimateJob(project, jobSchema.parse(request.body), store.settings))
   })
@@ -149,10 +129,14 @@ export function registerGeneration(app, context) {
     await runner.cancel(project, request.params.jobId)
     response.json(project)
   })
-  app.post('/api/projects/:id/jobs/:jobId/resume/estimate', (request, response) => {
-    const project = store.getProject(request.params.id)
-    response.json(runner.estimateResume(project, request.params.jobId))
-  })
+  app.post(
+    '/api/projects/:id/jobs/:jobId/resume/estimate',
+    checkProjectRevision,
+    (request, response) => {
+      const project = store.getProject(request.params.id)
+      response.json(runner.estimateResume(project, request.params.jobId))
+    },
+  )
   app.post('/api/projects/:id/jobs/:jobId/resume', async (request, response) => {
     const project = store.getProject(request.params.id)
     await sendJob(

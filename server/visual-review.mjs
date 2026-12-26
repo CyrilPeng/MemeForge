@@ -114,6 +114,7 @@ const reviewInstructions = [
   '只有提供角色定妆图时才评角色一致性。同一编号的 PNG 和 GIF 分别直接对照定妆，每件最多一个 0–100 分。GIF 综合所示各帧。reason 用中文写出可见毛色或主色、五官、服饰标记和头身比例的相同或差异之处。姿势、表情、透视、遮挡与有意裁切不扣分。95–100 仅用于与定妆完全一致、无任何可见差异；90–94 为高度一致但仍有细微差别，70–89 轻微偏差，低于 70 需指出具体走样部位。不得因为整体观感良好而默认给高分；只要发现可见差异就应低于 90，并在 reason 中写明该差异。未见角色、参照缺失、证据不足、物料均不评分。',
   'GIF 每行 4 格，frameNumbers 是按行排列的实际帧号，delays 是对应帧的毫秒时长。忽略末行空格。对照同编号静态图、动作意图和前后帧，looping 为真时另检查末帧接首帧。抽帧间隔可能省略过渡，不能据此认定跳变或闪烁。',
   '跟踪道具相对手和身体的位置，先排除转身、换手、遮挡、主动抛出或移出画面。仅在道具无故消失、变形或突现时报告。区分正常夸张姿势、蓄力停顿与异常跳变，区分局部动作与整图机械摇摆。无需逐字复刻分镜。',
+  '特别比较换行处和循环接缝：固定支点是否反复滑动后跳回？食物、手持物、累积的成果是否无过渡地补回或清空？先核实遮挡和取放路径。缺陷横跨多帧时在 message 中指出变化位置，省略单帧 frame；末尾接回开头的问题用 loop。',
   '每个问题只报一次，message 用中文描述可见证据和改法。单帧问题给出实际 frame，全程走样、整体摇摆等全局问题及静态图省略 frame。仅证据明确且排除合理动作时标 high，需要复核标 medium，猜测省略。角色走样须指明与定妆不一致的部位和差异，且与评分理由一致。仅 GIF 可报告动作问题。',
   'code 使用 loop 循环断点、jump 动作跳变、flash 闪烁、object 道具异常、sway 整图摇摆、identity 角色走样、repeat 重复、other 其他。',
   '仅输出 JSON，照抄 id 和 format。格式 {"issues":[{"id":"01","format":"gif","frame":2,"code":"object","confidence":"high","message":"证据和改法"}],"identities":[{"id":"01","format":"png","score":95,"reason":"与定妆对照的具体依据"}]}。无问题或无可评分素材时对应数组为空。',
@@ -293,6 +294,9 @@ export async function reviewBatch(store, context, ids, onUsage) {
     signal,
     onUsage,
     label: '视觉质检',
+    // A six-sticker batch can require twelve separate identity ratings in
+    // addition to the motion findings. Keep the smaller cap for small batches.
+    outputLimit: submitted.length > 6 ? 12000 : 6000,
     messages: [
       { role: 'system', content: reviewInstructions },
       { role: 'user', content },

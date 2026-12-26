@@ -15,7 +15,8 @@ export function repairMethod(project, finding) {
   if (format === 'png') return 'still'
   if (state.gifStale || source.sourcePngId !== state.png.id || state.png.fixedCaption) return
   const count = source.frames ?? source.inspection?.frames
-  if (frame && frame <= count && count <= 60 && code !== 'sway') return 'frame'
+  // On a loop the reported frame locates the seam; it isn't an isolated bad pose.
+  if (frame && frame <= count && count <= 60 && code !== 'sway' && code !== 'loop') return 'frame'
   if ([4, 8, 12, 16].includes(count)) return 'storyboard'
 }
 

@@ -20,6 +20,25 @@ export function recordDesign(
   return next
 }
 
+export function fillMissingBeats(
+  edits: StoryboardEdits,
+  generated: Record<string, AnimationDesign>,
+  sources = generated,
+) {
+  const next = { ...edits }
+  for (const [id, draft] of Object.entries(generated)) {
+    const design = { ...draft }
+    for (const [key] of ANIMATION_BEATS) {
+      const value = edits[id]?.[key]?.value
+      if (value?.trim()) design[key] = value
+    }
+    // Compare hand edits with the returned draft. A later change in another
+    // window must still be visible as a conflict when the project reloads.
+    next[id] = recordDesign({}, sources[id], design)
+  }
+  return next
+}
+
 export function readDesign(source: AnimationDesign, edits: BeatEdits = {}) {
   const design = { ...source }
   const conflicts: { key: Beat; label: string; saved: string; mine: string }[] = []

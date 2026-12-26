@@ -52,8 +52,8 @@ async function checkWorkspace(baseUrl, existingId) {
     )
     return response.json()
   }
-  async function generate(route, parameters) {
-    const { job } = await json(route + '/jobs', 'POST', parameters, 202)
+  async function generate(route, parameters, action = '/jobs') {
+    const { job } = await json(route + action, 'POST', parameters, 202)
     const completed = await waitFor(async () => {
       const project = await json(route)
       const status = project.jobs.find(({ id }) => id === job.id)
@@ -61,8 +61,16 @@ async function checkWorkspace(baseUrl, existingId) {
       assert.equal(status.status, 'completed', JSON.stringify(status))
       assert.equal(status.calls, 0)
       return project
-    }, 'The text sticker job did not finish.')
+    }, 'The workspace job did not finish: ' + action)
     return completed
+  }
+  function verifyReview(project) {
+    const review = project.jobs.find((job) => job.kind === 'suite')
+    assert.equal(review?.parameters.mode, 'review')
+    assert.equal(review.status, 'completed')
+    assert.equal(review.progress, review.total)
+    assert.equal(review.calls, 0)
+    assert.ok(review.items.some((item) => item.phase === 'review' && item.id === 'materials'))
   }
   async function verifyArtwork(project) {
     const { png, gif } = project.stickers['01']
@@ -98,6 +106,7 @@ async function checkWorkspace(baseUrl, existingId) {
     assert.equal(project.plan.name, '部署验证')
     assert.equal(project.planDraft.plan.name, '')
     assert.equal(project.planDraft.plan.stickers[0].label, '')
+    verifyReview(project)
     await verifyArtwork(project)
     return existingId
   }
@@ -113,6 +122,14 @@ async function checkWorkspace(baseUrl, existingId) {
   await generate(route, { kind: 'stickers' })
   const completed = await generate(route, { kind: 'gif', frames: 8 })
   await verifyArtwork(completed)
+  const options = { mode: 'review', vision: false, limit: 0 }
+  const estimate = await json(route + '/suite/estimate', 'POST', options, 200, {
+    'If-Match': '"' + completed.revision + '"',
+  })
+  assert.deepEqual(estimate.errors, [])
+  assert.equal(estimate.maximum, 0)
+  const reviewed = await generate(route, { ...options, estimateId: estimate.estimateId }, '/suite')
+  verifyReview(reviewed)
 
   const draft = {
     id: randomUUID(),
@@ -141,7 +158,14 @@ async function checkWorkspace(baseUrl, existingId) {
     ).json()
     assert.notEqual(restored.id, project.id)
     await verifyArtwork(restored)
-    if (suffix === '/backup') assert.deepEqual(restored.planDraft, draft)
+    if (suffix === '/backup') {
+      assert.deepEqual(restored.planDraft, draft)
+      verifyReview(restored)
+      const preflight = await json(
+        '/api/projects/' + restored.id + '/export-check?profile=wechat-animated',
+      )
+      assert.equal(preflight.ready, true, JSON.stringify(preflight.issues))
+    }
   }
   return project.id
 }

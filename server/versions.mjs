@@ -291,9 +291,17 @@ function applyBanner(project, next) {
   // already has the stronger hash. Reopening or restoring it must not invent a new baseline.
   if (!next.stale) {
     for (const version of project.materialVersions.banner ?? []) {
-      const sameCopy = version.id === next.id && version.signature !== next.signature
+      const sameCopy = version.id === next.id
+      if (sameCopy && (version.stale || version.needsThemeConfirmation)) {
+        version.stale = false
+        delete version.needsThemeConfirmation
+        changed = true
+      }
       // A copy signed by the previous formula belongs to the same manifest; adopt the new hash.
-      if (sameCopy || matchesLegacySignature(project, 'banner', version)) {
+      if (
+        (sameCopy && version.signature !== next.signature) ||
+        matchesLegacySignature(project, 'banner', version)
+      ) {
         version.signature = next.signature
         changed = true
       }
@@ -356,39 +364,78 @@ export function confirmImportedBanner(project) {
 
 // Old banner hashes covered only the character and style. An archive import shares one
 // timestamp across its assets; its cover/icon hash also binds the original name and actions.
+function matchesWechatBanner(project, asset) {
+  if (!asset.wechat || asset.sourcePngId || asset.sourcePortraitId !== project.selectedPortraitId)
+    return false
+  const { plan } = project
+  if (matchesMaterialSignature(project, 'banner', asset)) return true
+  if (asset.signature && asset.signature !== legacyBannerHash(plan)) return false
+  if (reviewableBanner(project, asset))
+    return ['cover', 'icon'].some((id) =>
+      [project.materials[id], ...(project.materialVersions[id] ?? [])].some(
+        (peer) =>
+          importedMaterial(peer) &&
+          asset.createdAt &&
+          peer.createdAt === asset.createdAt &&
+          (peer.signature === materialSignature(plan, id, true) ||
+            matchesLegacySignature(project, id, peer)),
+      ),
+    )
+  const theme = wechatThemeLines(plan).join('\n') + '\n'
+  const firstLine = asset.prompt?.indexOf('\n') ?? -1
+  return firstLine >= 0 && asset.prompt.startsWith(theme, firstLine + 1)
+}
+
 export function reconcileWechatBanner(project) {
   const current = project.materials.banner
   if (!current?.wechat || current.sourcePngId) return false
-  const { plan } = project
-  const expected = materialSignature(plan, 'banner', true)
-  const legacy = legacyBannerHash(plan)
-  const theme = wechatThemeLines(plan).join('\n') + '\n'
-  const matches = (asset) => {
-    if (!asset.wechat || asset.sourcePngId || asset.sourcePortraitId !== project.selectedPortraitId)
-      return false
-    if (asset.signature === expected) return true
-    // A banner signed by the previous formula was drawn for this very manifest.
-    if (matchesLegacySignature(project, 'banner', asset)) return true
-    if (asset.signature && asset.signature !== legacy) return false
-    if (reviewableBanner(project, asset))
-      return ['cover', 'icon'].some((id) =>
-        [project.materials[id], ...(project.materialVersions[id] ?? [])].some(
-          (peer) =>
-            importedMaterial(peer) &&
-            asset.createdAt &&
-            peer.createdAt === asset.createdAt &&
-            (peer.signature === materialSignature(plan, id, true) ||
-              matchesLegacySignature(project, id, peer)),
-        ),
-      )
-    const firstLine = asset.prompt?.indexOf('\n') ?? -1
-    return firstLine >= 0 && asset.prompt.startsWith(theme, firstLine + 1)
-  }
+  const expected = materialSignature(project.plan, 'banner', true)
+  const matches = (asset) => matchesWechatBanner(project, asset)
   const best = matches(current) ? current : project.materialVersions.banner?.findLast(matches)
   const next = best ? { ...best, signature: expected, stale: false } : { ...current, stale: true }
   if (!best && reviewableBanner(project, current)) next.needsThemeConfirmation = true
   else delete next.needsThemeConfirmation
   return applyBanner(project, next)
+}
+
+function matchesMaterialSignature(project, id, asset) {
+  if (!asset?.signature) return false
+  return (
+    asset.signature === materialSignature(project.plan, id, asset.wechat) ||
+    matchesLegacySignature(project, id, asset)
+  )
+}
+
+// History keeps the asset as it was created. Its saved stale flag alone cannot tell us
+// whether the current portrait, sticker or drawing manifest still matches.
+export function materialVersionIssue(project, id, asset) {
+  if (project.wechatMode && (!asset.wechat || materialSource(asset) !== 'wechat'))
+    return '这版尚未确认微信用途，可切换到普通模式核对。'
+  if (asset.needsThemeConfirmation) return '这张横幅的主题尚未核对。'
+  if (asset.stale) return '这版物料已过期。'
+  const usesPortrait = !asset.sourcePngId || asset.sourcePortraitId
+  if (usesPortrait && asset.sourcePortraitId !== project.selectedPortraitId)
+    return '与当前定妆图不符。'
+  const textOnly = project.plan.textMode === 'text-only'
+  if (asset.sourcePngId) {
+    if (!textOnly) return '这版用于纯文字表情。'
+    if (!validTextStickers(project).some((png) => png.id === asset.sourcePngId))
+      return '引用的文字底图已更换或过期。'
+    if (!asset.signature) return
+  } else {
+    if (textOnly && asset.sourcePortraitId) return '这版使用了角色定妆图。'
+    if (id === 'banner' && asset.wechat)
+      return matchesWechatBanner(project, asset) ? undefined : '与当前横幅主题不符。'
+  }
+  if (!matchesMaterialSignature(project, id, asset)) return '与当前清单或文字模式不符。'
+}
+
+export function selectMaterialVersion(project, id, version) {
+  const issue = materialVersionIssue(project, id, version)
+  if (issue) throw Object.assign(new Error(issue), { status: 409 })
+  // A verified legacy signature can now follow later renames, just like the active copy.
+  if (!version.sourcePngId) version.signature = materialSignature(project.plan, id, version.wechat)
+  project.materials[id] = { ...version, stale: false }
 }
 
 export function reconcileMaterials(project) {
@@ -408,8 +455,7 @@ export function reconcileMaterials(project) {
       asset?.sourcePngId
         ? textSources.has(asset.sourcePngId)
         : asset?.sourcePortraitId === project.selectedPortraitId &&
-          (asset?.signature === materialSignature(project.plan, id, asset.wechat) ||
-            matchesLegacySignature(project, id, asset))
+          matchesMaterialSignature(project, id, asset)
     const current = project.materials[id]
     const best = matches(current) ? current : versions.findLast(matches)
     if (best) project.materials[id] = { ...withCurrentSignature(project, id, best), stale: false }

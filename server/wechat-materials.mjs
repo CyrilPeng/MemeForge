@@ -35,6 +35,8 @@ export function wechatMaterialPrompt(plan, spec, note, reference) {
   return [
     DIRECTIONS[spec.id],
     ...wechatThemeLines(plan, compact),
+    !compact &&
+      'Stage one clear action with a single main character in the same outfit as the sticker. Keep the full silhouette, ears, paws, and featured props away from the edges. Reserve the outer 12% on all sides for scenery only. Do not place additional copies of the character along the edges.',
     reference &&
       (compact
         ? `Use the first reference for identity and pose. The second reference is from “${reference.label}” and supplies the palette and drawing texture. Leave out its scenery, objects, decorations, and motion symbols.`

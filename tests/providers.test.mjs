@@ -4,6 +4,7 @@ import sharp from 'sharp'
 import { initialSettings } from '../server/schemas.mjs'
 import { defaultPlan } from '../server/specs.mjs'
 import {
+  chatContent,
   planWithProvider,
   probeProvider,
   generateImage,
@@ -52,6 +53,53 @@ test('GPT Chat Completions：JSON 规划、图片参考和实际 Token 用量', 
   assert.equal(result.plan.stickers.length, 8)
   assert.equal(records[0].inputTokens, 900)
   assert.equal(records[0].cachedTokens, 400)
+})
+
+test('各协议尊重自定义输出上限；服务商明确截断时记录用量并拒绝片段，不重复请求', async (t) => {
+  const seen = []
+  const records = []
+  const baseUrl = await listen(t, async (request, response) => {
+    seen.push(JSON.parse(await readBody(request)))
+    const result = request.url.endsWith('/messages')
+      ? { stop_reason: 'max_tokens', content: [{ type: 'text', text: '{}' }] }
+      : request.url.endsWith('/responses')
+        ? {
+            status: 'incomplete',
+            incomplete_details: { reason: 'max_output_tokens' },
+            output_text: '{}',
+          }
+        : { choices: [{ finish_reason: 'length', message: { content: '{}' } }] }
+    json(response, { ...result, usage: { output_tokens: 1234 } })
+  })
+  for (const [protocol, field] of [
+    ['chat-completions', 'max_completion_tokens'],
+    ['chat-completions', 'max_tokens'],
+    ['responses', 'max_output_tokens'],
+    ['anthropic', 'max_tokens'],
+  ]) {
+    const settings = initialSettings({})
+    Object.assign(settings.chat, {
+      baseUrl,
+      protocol,
+      extraBody: JSON.stringify({ [field]: 1234 }),
+    })
+    if (protocol === 'chat-completions') settings.chat.maxTokensField = field
+    await assert.rejects(
+      chatContent({
+        settings,
+        messages: [{ role: 'user', content: '质检' }],
+        label: '视觉质检',
+        onUsage: (r) => records.push(r),
+      }),
+      new RegExp('长度上限.*' + field + '.*1234'),
+    )
+    assert.equal(seen.at(-1)[field], 1234)
+  }
+  assert.equal(seen.length, 4)
+  assert.deepEqual(
+    records.map((r) => r.outputTokens),
+    [1234, 1234, 1234, 1234],
+  )
 })
 
 test('GPT Responses：正确转换视觉输入并读取 output_text', async (t) => {

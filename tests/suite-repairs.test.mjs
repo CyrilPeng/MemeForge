@@ -120,6 +120,23 @@ async function repairFixture(t, { seed = true } = {}) {
   return { base, route, request, provider, estimate, submit, run, reject, decide }
 }
 
+test('循环断点的帧号只定位接缝，返工重绘整段并保留时序与原稿', async (t) => {
+  const { route, request, provider, run } = await repairFixture(t)
+  const message = '末帧回到首帧时道具突然清空，首尾跳变，请保留原物件。'
+  provider.issues = [{ ...frameIssue, frame: 1, code: 'loop', message }]
+  const { job } = await run(review)
+  const original = (await request(route)).stickers['03'].gif
+  const { project, quote, images } = await run(select(job, message))
+  assert.equal(quote.targets[0].method, 'storyboard')
+  assert.equal(images.length, 1)
+  assert.ok(images[0].prompt.includes(message))
+  const [candidate] = project.repairCandidates
+  assert.equal(candidate.method, 'storyboard')
+  assert.equal(candidate.frame, undefined)
+  assert.deepEqual(candidate.asset.inspection.delays, original.inspection.delays)
+  assert.equal(project.stickers['03'].gif.id, original.id)
+})
+
 async function exportedImages(base, route) {
   const response = await fetch(base + '/api' + route + '/export?ids=03,08&captions=off')
   assert.equal(response.status, 200)

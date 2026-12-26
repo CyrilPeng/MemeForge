@@ -84,6 +84,7 @@ export async function createApp({
   const quickGif = new QuickGifJobs(store)
   await quickGif.initialize()
   const app = express()
+  let stopping = false
   const chatting = new Set()
   const editing = new Set()
   const artworkPreviews = new Map()
@@ -133,6 +134,19 @@ export async function createApp({
       editing.delete(project.id)
     }
   }
+  // An estimate must describe the artwork the user actually saw. The quote
+  // itself subsequently binds the individual inputs used at admission.
+  function checkProjectRevision(request, response, next) {
+    const expected = request.get('If-Match')
+    if (expected === undefined) return next()
+    const project = store.getProject(request.params.id)
+    if (expected === '"' + project.revision + '"') return next()
+    response.status(409).json({
+      code: 'project_changed',
+      error: '作品已更新，请核对最新素材后再确认。',
+      project,
+    })
+  }
   app.disable('x-powered-by')
   const authenticationLimiter = createAuthenticationLimiter()
   app.use((request, response, next) => {
@@ -172,6 +186,10 @@ export async function createApp({
     return response.status(401).json({ error: '请输入工作台的用户名和密码。' })
   })
   app.use(express.json({ limit: '32mb' }))
+  app.use((_request, response, next) => {
+    if (stopping) return response.status(503).json({ error: '工作台正在退出，请稍后重试。' })
+    next()
+  })
 
   const context = {
     store,
@@ -184,6 +202,7 @@ export async function createApp({
     editing,
     ensureIdle,
     editProject,
+    checkProjectRevision,
     prepareArtworkPreview,
     abortOnClose,
     sendGifReview,
@@ -219,12 +238,20 @@ export async function createApp({
       ...(error.code === 'project_busy' && { code: 'project_busy' }),
     })
   })
-  return { app, store, runner }
+  function interrupt() {
+    stopping = true
+    runner.interrupt()
+    quickGif.interrupt()
+  }
+  return { app, store, runner, interrupt }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const { host, port } = deploymentOptions(process.env)
-  const { app } = await createApp()
+  const dataDirectory = process.env.DATA_DIR || path.join(repositoryRoot, '.data')
+  const { lockWorkspace } = await import('./workspace-lock.mjs')
+  await lockWorkspace(dataDirectory)
+  const { app, interrupt } = await createApp({ dataDirectory })
   const server = app.listen(port, host)
   server.on('listening', () => {
     const urlHost = host.includes(':') ? `[${host}]` : host
@@ -241,11 +268,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     process.exitCode = 1
     process.stdin.pause()
   })
+  let closing = false
+  function shutdown() {
+    if (closing) return
+    closing = true
+    process.stdin.pause()
+    server.close()
+    interrupt()
+    // Leave the event loop alive for pending checkpoints and atomic file
+    // replacements. Drop long-lived clients before the container's grace limit.
+    setTimeout(() => server.closeAllConnections(), 1000).unref()
+    setTimeout(() => process.exit(1), 8000).unref()
+  }
+  process.on('SIGINT', shutdown)
+  process.on('SIGTERM', shutdown)
   if (process.env.MEME_FORGE_EXIT_ON_STDIN_END === '1') {
     process.stdin.resume()
-    process.stdin.once('end', () => {
-      server.close(() => process.exit())
-      server.closeAllConnections()
-    })
+    process.stdin.once('end', shutdown)
   }
 }

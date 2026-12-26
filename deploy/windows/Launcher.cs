@@ -235,7 +235,7 @@ internal sealed class Launcher : ApplicationContext
         if (!server.HasExited)
         {
             server.StandardInput.Close();
-            if (!server.WaitForExit(3000))
+            if (!server.WaitForExit(9500))
                 server.Kill();
         }
         server.Dispose();

@@ -7,13 +7,18 @@ function describe(pixels) {
   let area = 0
   let x = 0
   let y = 0
+  let minX = SIZE
+  let maxX = -1
   for (let i = 0; i < pixels.length; i += 4) {
     if (pixels[i + 3] < 128) continue
+    const column = (i / 4) % SIZE
     area++
-    x += (i / 4) % SIZE
+    x += column
     y += Math.floor(i / 4 / SIZE)
+    minX = Math.min(minX, column)
+    maxX = Math.max(maxX, column)
   }
-  return { pixels, area, x: x / (area || 1), y: y / (area || 1) }
+  return { pixels, area, x: x / (area || 1), y: y / (area || 1), minX, maxX }
 }
 
 function contrast(a, b, i, j = i) {
@@ -477,7 +482,7 @@ function limbIssue(frames, maps, index, area) {
       const quiet =
         countNear(adjacent.gain, blob, LIMB_RADIUS) + countNear(adjacent.loss, blob, LIMB_RADIUS)
       if (quiet > blob.area * LIMB_QUIET) continue
-      body ??= sharedSilhouette(frames.at(index - 1).pixels, frames[index].pixels)
+      body ??= silhouette(frames.at(index - 1).pixels, frames[index].pixels)
       if (countNear(body, blob, LIMB_ATTACHED) < blob.area * LIMB_BODY) continue
       if (rigidMotion(frames.at(index - 1), frames[index])) continue
       const moved = countMask(counterpart) - countNear(counterpart, blob, LIMB_RADIUS)
@@ -495,15 +500,57 @@ function limbIssue(frames, maps, index, area) {
   }
 }
 
-// Foreground which is present on both sides of a transition: the body the limb
-// has to hang on to.
-function sharedSilhouette(before, after) {
+// With two frames, keep only the shared foreground a limb can hang on to.
+function silhouette(before, after = before) {
   const shared = new Uint8Array(PIXELS)
   for (let p = 0; p < PIXELS; p++) {
     const alpha = p * 4 + 3
     if (before[alpha] >= 128 && after[alpha] >= 128) shared[p] = 1
   }
   return shared
+}
+
+// A misaligned four-column sheet shifts a fixed prop by the same small step
+// in every row, then snaps it back together with the character at each wrap.
+function storyboardDrift(frames, edge) {
+  // Two to five pixels per column, allowing one pixel of rounding below.
+  const reset = frames[0][edge] - frames[3][edge]
+  if (Math.abs(reset) < 6 || Math.abs(reset) > 15) return false
+  const relative = frames.map((frame) => frame.x - frame[edge])
+  // A character travelling with a prop can move as a single unit.
+  if (Math.max(...relative) - Math.min(...relative) < Math.abs(reset) / 2) return false
+  for (const [i, frame] of frames.entries()) {
+    const column = i % 4
+    const expected = frames[0][edge] - (column * reset) / 3
+    if (Math.abs(frame[edge] - expected) > 1) return false
+    if (!column) {
+      const shift = (frame.x - frames.at(i - 1).x) / reset
+      if (shift < 0.65 || shift > 1.5) return false
+    }
+  }
+
+  // Confirm that the tracked edge belongs to a substantial, separate prop of
+  // stable size and height. Allow a hand to touch it in one of the frames.
+  let anchor
+  let missing = 0
+  for (const frame of frames) {
+    const prop = regions(silhouette(frame.pixels), frame.area * 0.05)
+      .slice(1)
+      .find((blob) => blob[edge] === frame[edge] && blob.minY > frame.y)
+    if (!prop) {
+      if (++missing > 1) return false
+      continue
+    }
+    anchor ??= prop
+    if (
+      Math.abs(prop.area - anchor.area) > anchor.area * 0.05 ||
+      Math.abs(prop.width - anchor.width) > 2 ||
+      Math.abs(prop.height - anchor.height) > 2 ||
+      Math.abs(prop.maxY - anchor.maxY) > 3
+    )
+      return false
+  }
+  return true
 }
 
 // A frame which is the previous one moved or turned as a whole is not a limb
@@ -555,6 +602,22 @@ export async function inspectGifContinuity(bytes, { signal } = {}) {
 
   const findings = []
   const repeat = loop !== 1
+  if (
+    repeat &&
+    [8, 12, 16].includes(pages) &&
+    (storyboardDrift(frames, 'minX') || storyboardDrift(frames, 'maxX'))
+  ) {
+    const wraps = Array.from({ length: pages / 4 }, (_, row) => {
+      const end = (row + 1) * 4
+      return `第 ${end} 帧到第 ${(end % pages) + 1} 帧`
+    })
+    findings.push({
+      code: 'loop',
+      frame: pages,
+      confidence: 'medium',
+      message: `${wraps.join('、')}，主体和道具同步横跳，请复核分镜各列的对齐和首尾衔接。`,
+    })
+  }
   const maps = silhouetteChanges(frames, repeat)
   const area = Math.max(...frames.map((frame) => frame.area))
   const motion = steps

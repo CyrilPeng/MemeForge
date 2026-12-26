@@ -22,6 +22,7 @@ const MAX_FILES = 4000
 export const MAX_PROJECT_MANIFEST = 16 * 1024 * 1024
 export const MAX_PROJECT_ASSET = 32 * 1024 * 1024
 const id = z.string().regex(/^[a-z0-9-]{1,80}$/i)
+export { id as projectAssetIdSchema }
 const stickerId = z.string().regex(/^\d{2}$/u)
 const materialId = z.enum(MATERIAL_SPECS.map(({ id }) => id))
 const filename = z

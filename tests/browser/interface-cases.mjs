@@ -342,6 +342,67 @@ async function staleEstimate(fx) {
   assert.equal(queued[0].estimatedCalls, 0, '测试仅运行临时纯文字任务')
 }
 
+async function staleDesignSource(fx) {
+  const p = await fx.tab()
+  const a = fx.a
+  await p.click('.workflow-steps button', '静态表情')
+  await p.click('.sticker-preview[aria-label^="01 "]')
+  const revision = a.planRevision
+  const updated = await fx.api(route(a, '/references'), 'POST', {
+    dataUrl: 'data:image/png;base64,' + (await storyboardSheet(8)).toString('base64'),
+  })
+  const start = p.responses.length
+  await p.click('dialog[open] .modal-footer button', '让它动起来')
+  await received(p, start, route(a, '/estimate'), 409)
+  await received(p, start, route(a, '/estimate'))
+  await p.wait('重新估算后仍提示核对最新素材', () =>
+    document.querySelector('dialog[open]')?.textContent.includes('已刷新作品'),
+  )
+  await p.click('.animation-designs > summary')
+  await fx.api(route(a, '/references/' + updated.references[0].id), 'DELETE')
+  const mark = p.responses.length
+  await p.click('.animation-design-tools button', '自动补齐分镜')
+  await received(p, mark, route(a, '/animation-designs'), 409)
+  await p.wait('显示分镜刷新提示', () =>
+    document.querySelector('dialog[open]')?.textContent.includes('核对分镜后再自动设计'),
+  )
+  assert.equal(fx.get(a).planRevision, revision)
+  assert.equal(fx.get(a).jobs.length, 0)
+  assert.equal(fx.calls.length, 0)
+}
+
+async function staleChat(fx) {
+  const page = await fx.tab()
+  const initial = await fx.api(route(fx.a))
+  const message = '沿用我的参考图起草'
+  await page.type('#chat-message', message)
+  const latest = await fx.api(route(fx.a, '/plan'), 'PUT', {
+    ...initial.plan,
+    name: '另一窗口刚更新',
+  })
+  const mark = page.responses.length
+  await page.key('Enter')
+  await received(page, mark, route(fx.a, '/chat'), 409)
+  await page.wait(
+    '更新当前清单并保留未发送的草稿',
+    (name, text) =>
+      document.querySelector('.workspace-title h1')?.textContent === name &&
+      document.querySelector('#chat-message')?.value === text &&
+      !document.querySelector('.thinking'),
+    latest.plan.name,
+    message,
+  )
+  assert.equal(fx.calls.length, 0)
+  assert.equal(fx.get(fx.a).messages.length, 0)
+  const ticket = fx.chat(message)
+  const retry = page.responses.length
+  await page.key('Enter')
+  await ticket.entered()
+  ticket.release()
+  await received(page, retry, route(fx.a, '/chat'))
+  assert.equal(fx.calls.length, 1)
+}
+
 async function staleSuiteEstimate(fx) {
   const page = await fx.tab()
   const suite = route(fx.a, '/suite')
@@ -391,6 +452,89 @@ async function staleSuiteEstimate(fx) {
   assert.equal(fx.get(fx.a).jobs.length, 0)
   assert.equal(fx.calls.length, 0)
   return '报价前和提交前的两次跨窗口更改均触发重新核对，没有调用模型'
+}
+
+async function fillEditedDesign(fx) {
+  await scope(async (defer) => {
+    const draft = { start: '原地蹲下', action: '慢慢转身', peak: '挥挥爪子', loop: '回到原地' }
+    const mine = '抬起耳朵'
+    const other = { ...draft, start: '低头看路', action: '跳过水坑', loop: '回到路边' }
+    const calls = []
+    const chat = await listen(defer, async (req, res) => {
+      const chunks = []
+      for await (const chunk of req) chunks.push(chunk)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      calls.push(JSON.parse(body.messages.at(-1).content).stickers.map(({ id }) => id))
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify({ '01': draft }) } }] }),
+      )
+    })
+    await fx.api('/api/settings', 'PUT', { chat: { baseUrl: chat } })
+    const p = await fx.tab()
+    const fields = '.animation-design textarea'
+    const first = '.animation-design label:nth-of-type(1) textarea'
+    const second = '.animation-design label:nth-of-type(2) textarea'
+    const tools = '.animation-design-tools button'
+    const conflict = '[aria-label="分镜修改冲突"]'
+    const designs = route(fx.a, '/animation-designs')
+    await p.click('.workflow-steps button', '静态表情')
+    await p.click('.sticker-preview[aria-label^="01 "]')
+    await p.click('dialog[open] .modal-footer button', '让它动起来')
+    await p.click('.animation-designs > summary')
+    await p.type(first, mine)
+    await p.click(tools, '自动补齐分镜')
+    await p.wait(
+      '补齐空白分镜，保留手写起手',
+      (selector, expected) => {
+        const inputs = [...document.querySelectorAll(selector)]
+        return (
+          inputs.length === 4 && inputs.every((el, i) => !el.disabled && el.value === expected[i])
+        )
+      },
+      fields,
+      [mine, draft.action, draft.peak, draft.loop],
+    )
+    assert.equal(
+      await p.evaluate((selector) => !!document.querySelector(selector), conflict),
+      false,
+    )
+    assert.deepEqual(fx.get(fx.a).animationDrafts['01'], draft)
+
+    // Reusing the cached draft must not hide a concurrent edit between the POST and refresh.
+    await p.type(second, '')
+    const refresh = fx.hold('GET', route(fx.a))
+    await p.click(tools, '自动补齐分镜')
+    await refresh.entered()
+    await fx.api(designs, 'PUT', { '01': other })
+    refresh.release()
+    await p.wait(
+      '起手提示冲突，清空的动作和未改的回环跟随最新值',
+      (selector, inputs, local, saved) => {
+        const box = document.querySelector(selector)
+        const beats = document.querySelectorAll(inputs)
+        return (
+          box?.querySelectorAll('li').length === 1 &&
+          box.textContent.includes(local) &&
+          box.textContent.includes(saved.start) &&
+          beats[1].value === saved.action &&
+          beats[3].value === saved.loop &&
+          document.querySelector('.modal-footer .primary')?.disabled
+        )
+      },
+      conflict,
+      fields,
+      mine,
+      other,
+    )
+    await p.click(conflict + ' button', '保留我的修改')
+    const mark = p.responses.length
+    await p.click(tools, '保存动作设计')
+    await received(p, mark, designs)
+    assert.deepEqual(fx.get(fx.a).plan.stickers[0].animation, { ...other, start: mine })
+    assert.deepEqual(calls, [['01']])
+    assert.equal(fx.get(fx.a).jobs.length, 0)
+  })
 }
 
 async function confirmEditedDesign(fx, scenario) {
@@ -532,6 +676,9 @@ export const interfaceCases = {
   'settings-latest': settingsConflict(false),
   'settings-profile-reload': settingsProfileReload,
   'estimate-stale': staleEstimate,
+  'chat-stale': staleChat,
+  'design-source-stale': staleDesignSource,
+  'design-fill': fillEditedDesign,
   'suite-estimate-stale': staleSuiteEstimate,
   'design-confirm': (fx) => confirmEditedDesign(fx, 'clean'),
   'design-conflict': (fx) => confirmEditedDesign(fx, 'conflict'),

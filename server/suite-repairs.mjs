@@ -187,7 +187,7 @@ export async function runSuiteRepairs(runner, context, onUsage) {
       item.error = safeProviderError(error, context.settings)
     }
     job.progress++
-    await runner.store.saveProject(project)
+    await runner.saveProgress(project)
   }
 }
 
@@ -223,8 +223,8 @@ async function generateCandidate(runner, context, { id, method, label }, finding
   const sticker = plan.stickers.find((s) => s.id === id)
   const state = project.stickers[id]
   const model = settings.image.model
-  const prompt = runner.artPrompt(plan, sticker, note)
   if (method === 'still') {
+    const prompt = runner.artPrompt(plan, sticker, note)
     const stickerSource = await readStickerArtwork(store, project, state.png)
     const refs = await runner.references(context, { stickerSource })
     const bytes = await runner.image(context, prompt, '返工 · ' + label, refs)
@@ -250,7 +250,8 @@ async function generateCandidate(runner, context, { id, method, label }, finding
       settings,
       signal,
       onUsage,
-      prompt,
+      prompt: runner.artPrompt(plan, sticker, ''),
+      correction: note,
       source,
       animation: sticker.animation,
       label: '返工 · ' + label,

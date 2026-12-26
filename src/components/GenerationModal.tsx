@@ -13,9 +13,15 @@ import {
 import Modal from './Modal'
 import AnimationDesigns, { emptyDesign, isCompleteDesign } from './AnimationDesigns'
 import GifTimingFields from './GifTimingFields'
-import { api, ApiError, post } from '../api'
+import { api, ApiError } from '../api'
+import { changedProject, estimateRequest, useJobEstimate } from '../useJobEstimate'
 import { JOB_NAMES } from '../constants'
-import { readDesign, recordDesign, type StoryboardEdits } from '../storyboard-edits'
+import {
+  fillMissingBeats,
+  readDesign,
+  recordDesign,
+  type StoryboardEdits,
+} from '../storyboard-edits'
 import { acceptsReferenceImages } from '../../shared/image-capabilities.mjs'
 import { describeCost } from '../../shared/model-cost.mjs'
 import type { AnimationDesign, Estimate, JobParameters, Project, Settings } from '../types'
@@ -107,21 +113,30 @@ export default function GenerationModal({
     action: parameters.action ?? (parameters.kind === 'gif' ? parameters.note : '') ?? '',
     ...(project.plan.textMode === 'text-only' ? { gifMode: 'motion' as const } : {}),
   })
-  const [estimate, setEstimate] = useState<Estimate | null>(null)
-  const [quotedInput, setQuotedInput] = useState('')
   const [prior, setPrior] = useState<{ estimate: Estimate; draft: JobParameters }>()
   const previous = prior?.draft === draft ? prior.estimate : null
   const trial = parameters.trialIds
   const choosingTrial = trial && parameters.ids?.length === trial.length
-  const [estimating, setEstimating] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
   const [edits, setEdits] = useState<StoryboardEdits>({})
   const [designing, setDesigning] = useState(false)
   const designRequest = useRef<AbortController>(null)
   useEffect(() => () => designRequest.current?.abort(), [])
   const storyboard = draft.kind === 'gif' && draft.gifMode === 'storyboard'
   const drawingAction = draft.kind === 'gif' && draft.gifMode !== 'motion'
+  const route = '/projects/' + project.id
+  function parametersFor(current?: Estimate) {
+    const single = storyboard && (draft.ids?.length ?? current?.targets.length) === 1
+    const action = single && draft.action?.trim() ? draft.action : ''
+    return { ...draft, action, autoPlan: Boolean(action && draft.autoPlan) }
+  }
+  const { estimate, estimating, notice, setNotice, error, setError, acceptQuote } = useJobEstimate(
+    project,
+    onProjectChange,
+    route,
+    (current) => JSON.stringify(parametersFor(current)),
+    busy || designing,
+  )
   const selected = new Set(estimate?.targets.map(({ id }) => id))
   const targets = project.plan.stickers.filter(({ id }) => selected.has(id))
   const sources: Record<string, AnimationDesign> = {}
@@ -135,13 +150,8 @@ export default function GenerationModal({
   })
   const designConflict = drawingAction && conflicts.length > 0
   const singleStoryboard = storyboard && (draft.ids?.length ?? targets.length) === 1
-  const directAction = singleStoryboard && Boolean(draft.action?.trim())
-  const jobParameters = {
-    ...draft,
-    action: directAction ? draft.action : '',
-    autoPlan: Boolean(directAction && draft.autoPlan),
-  }
-  const input = JSON.stringify(jobParameters)
+  const jobParameters = parametersFor(estimate)
+  const directAction = Boolean(jobParameters.action)
   const referenceBlocked =
     estimate?.referenceUnavailable ??
     ((storyboard || (draft.kind === 'gif' && draft.gifMode === 'ai')) &&
@@ -158,46 +168,18 @@ export default function GenerationModal({
   const hasChanges = Object.keys(changes).length > 0
   const attachedMaterials = estimate?.targets.filter(({ kind }) => kind === 'materials') ?? []
   const wechat = draft.materialMode === 'wechat'
-  useEffect(() => {
-    const controller = new AbortController()
-    setEstimating(true)
-    const timer = window.setTimeout(() => {
-      void api<Estimate>(`/projects/${project.id}/estimate`, {
-        method: 'POST',
-        body: input,
-        signal: controller.signal,
-      })
-        .then((result) => {
-          if (controller.signal.aborted) return
-          setQuotedInput(input)
-          setEstimate(result)
-          setError('')
-        })
-        .catch((failure) => {
-          if (!controller.signal.aborted) {
-            setError((failure as Error).message)
-            setEstimate(null)
-          }
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) setEstimating(false)
-        })
-    }, 120)
-    return () => {
-      window.clearTimeout(timer)
-      controller.abort()
-    }
-  }, [project.id, input])
   async function draftActions() {
     const controller = new AbortController()
     designRequest.current = controller
     setDesigning(true)
     setError('')
+    let generated: Record<string, AnimationDesign> = {}
     try {
-      const generated = await api<Record<string, AnimationDesign>>(
+      generated = await api<Record<string, AnimationDesign>>(
         `/projects/${project.id}/animation-designs`,
         {
           method: 'POST',
+          headers: { 'If-Match': '"' + project.revision + '"' },
           body: JSON.stringify({
             ids: incomplete.map(({ id }) => id),
             settingsVersion: settings.version,
@@ -205,29 +187,29 @@ export default function GenerationModal({
           signal: controller.signal,
         },
       )
-      setEdits((existing) => ({
-        ...existing,
-        ...Object.fromEntries(
-          Object.entries(generated).map(([id, design]) => [
-            id,
-            recordDesign(existing[id], sources[id] ?? emptyDesign, design),
-          ]),
-        ),
-      }))
       const missing = incomplete.filter(({ id }) => !generated[id])
       if (missing.length)
         setError(
           `已保留 ${Object.keys(generated).length} 张分镜草稿。可继续补齐 ${missing.map(({ label }) => `「${label}」`).join('、')}。`,
         )
     } catch (failure) {
-      if (!controller.signal.aborted) setError((failure as Error).message)
+      if (!controller.signal.aborted) {
+        if (changedProject(failure)) setNotice('已刷新作品，请核对分镜后再自动设计。')
+        else setError((failure as Error).message)
+      }
     } finally {
+      let refreshed = false
       try {
         const updated = await api<Project>(`/projects/${project.id}`)
         onProjectChange(updated)
+        refreshed = true
       } catch {
-        // Drafts already written on the server are available on the next project load.
+        // Keep the returned beats as local edits until we can load the saved drafts.
       }
+      if (Object.keys(generated).length)
+        setEdits((existing) =>
+          fillMissingBeats(existing, generated, refreshed ? generated : sources),
+        )
       setDesigning(false)
     }
   }
@@ -255,48 +237,35 @@ export default function GenerationModal({
     )
     return saved
   }
-  async function refreshQuote() {
-    const next = await post<Estimate>(`/projects/${project.id}/estimate`, jobParameters)
-    setEstimate(next)
-    setQuotedInput(input)
-    return next
-  }
-  async function reviewPlan(current?: Project) {
-    const latest = current ?? (await api<Project>('/projects/' + project.id))
-    onProjectChange(latest)
-  }
   async function quoteAfterSave() {
     const saved = await persist()
-    const next = await refreshQuote()
+    const next = await estimateRequest(route, saved.revision, JSON.stringify(jobParameters))
+    acceptQuote(next, saved)
     if (
       !estimate?.termsId ||
       next.termsId !== estimate.termsId ||
       next.planRevision !== saved.planRevision
     ) {
       if (estimate) setPrior({ estimate, draft })
-      await reviewPlan()
       return
     }
     return next
   }
-  async function showFailure(failure: unknown, before: Estimate | null) {
-    try {
-      const latest = replacementEstimate(failure)
-      if (latest && before) {
-        setPrior({ estimate: before, draft })
-        setEstimate(latest)
-        await reviewPlan()
-        return
-      }
-      if (failure instanceof ApiError && failure.data.code === 'plan_changed') {
-        await reviewPlan(failure.data.project as Project)
-        await refreshQuote()
-        if (before) setPrior({ estimate: before, draft })
-      }
-      setError((failure as Error).message)
-    } catch (error) {
-      setError((error as Error).message)
+  function showFailure(failure: unknown, before?: Estimate) {
+    const latest = replacementEstimate(failure)
+    if (
+      failure instanceof ApiError &&
+      failure.data.project &&
+      (latest || changedProject(failure) || failure.data.code === 'plan_changed')
+    ) {
+      const current = failure.data.project as Project
+      if (before) setPrior({ estimate: before, draft })
+      if (latest) acceptQuote(latest, current)
+      else setNotice(failure.message)
+      onProjectChange(current)
+      return
     }
+    setError((failure as Error).message)
   }
   async function saveDesigns() {
     setBusy(true)
@@ -304,25 +273,17 @@ export default function GenerationModal({
     try {
       await quoteAfterSave()
     } catch (failure) {
-      await showFailure(failure, estimate)
+      showFailure(failure, estimate)
     } finally {
       setBusy(false)
     }
   }
   async function start() {
-    if (!estimate?.estimateId || input !== quotedInput || busy || estimating || designConflict)
-      return
+    if (!estimate?.estimateId || busy || estimating || designConflict) return
     setBusy(true)
     setError('')
     let confirmed = estimate
     try {
-      if (estimate.planRevision !== project.planRevision) {
-        await reviewPlan()
-        await refreshQuote()
-        setPrior({ estimate, draft })
-        setError('清单已更新。请核对当前方案后再确认。')
-        return
-      }
       if (drawingAction && hasChanges) {
         const next = await quoteAfterSave()
         if (!next) return
@@ -331,7 +292,7 @@ export default function GenerationModal({
       await onStart(jobParameters, confirmed.estimateId)
       onClose()
     } catch (failure) {
-      await showFailure(failure, confirmed)
+      showFailure(failure, confirmed)
     } finally {
       setBusy(false)
     }
@@ -528,7 +489,11 @@ export default function GenerationModal({
                   <button
                     type="button"
                     className="button small secondary"
-                    disabled={busy || !settings.canPlan || (!designing && !incomplete.length)}
+                    disabled={
+                      busy ||
+                      !settings.canPlan ||
+                      (!designing && (estimating || designConflict || !incomplete.length))
+                    }
                     onClick={() =>
                       designing ? designRequest.current?.abort() : void draftActions()
                     }
@@ -697,7 +662,12 @@ export default function GenerationModal({
           )}
         </p>
       )}
-      {previous && estimate && <EstimateChange before={previous} after={estimate} />}
+      {notice && (
+        <p role="status" className="field-note">
+          {notice}
+        </p>
+      )}
+      {previous && estimate && !estimating && <EstimateChange before={previous} after={estimate} />}
       {error && (
         <p className="error-box" role="alert">
           {error}
@@ -719,7 +689,6 @@ export default function GenerationModal({
               busy ||
               designing ||
               estimating ||
-              input !== quotedInput ||
               !estimate?.estimateId ||
               !estimate?.outputs ||
               designConflict ||
