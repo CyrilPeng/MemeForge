@@ -19,6 +19,8 @@ export async function selfTest() {
         release = r
       })
       const origin = await listen(defer, async (req, res) => {
+        // Hold these open until the page aborts them, regardless of machine speed.
+        if (req.url.startsWith('/api/preview/')) return
         if (req.url === '/api/probe') {
           hits++
           await gate
@@ -63,6 +65,26 @@ export async function selfTest() {
         '闸门释放后渲染响应',
         () => document.querySelector('output').value === 'released',
       )
+      // Changing a preview can cancel a request before Fetch.continueRequest reaches Chromium.
+      const aborted = await p.evaluate(async () => {
+        const results = []
+        for (let i = 0; i < 24; i++) {
+          const controller = new AbortController()
+          const preview = fetch('/api/preview/' + i, { signal: controller.signal })
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          controller.abort()
+          results.push(
+            await preview.then(
+              () => 'finished',
+              (error) => error.name,
+            ),
+          )
+        }
+        return results
+      })
+      assert.ok(aborted.every((name) => name === 'AbortError'))
+      await p.evaluate(async () => (await fetch('/api/probe')).json())
+      p.check()
       await p.evaluate(() => {
         localStorage.setItem('shared', 'same-context')
         sessionStorage.setItem('private', 'first-tab')
@@ -77,6 +99,18 @@ export async function selfTest() {
       )
       p.check()
       second.check()
+      // A request to a different local origin must still be recorded and blocked.
+      let reached = false
+      const other = await listen(defer, (_req, res) => {
+        reached = true
+        res.end()
+      })
+      const restricted = await open()
+      await restricted.evaluate((url) => fetch(url).catch(() => null), other)
+      assert.equal(reached, false)
+      assert.throws(restricted.check, (error) =>
+        error.actual?.some((s) => s.includes('页面试图请求测试源以外的资源：' + other)),
+      )
       // Negative control: a thrown browser exception must make the driver's assertion fail.
       await second.evaluate(() => {
         setTimeout(() => {

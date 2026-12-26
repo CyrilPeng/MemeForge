@@ -41,7 +41,7 @@ async function main(args) {
     const { selfTest } = await import('./self-test.mjs')
     await selfTest()
     return console.log(
-      'PASS driver self-test：390×844、组合输入/换行、双向 Tab、请求闸门、双标签存储、异常负对照、临时目录清理（非产品集成）。',
+      'PASS driver self-test：390×844、组合输入/换行、双向 Tab、请求闸门、取消预览、双标签存储、跨源拦截、异常负对照、临时目录清理（非产品集成）。',
     )
   }
   const selected = []

@@ -42,7 +42,9 @@ jobs:
       - name: 验证生产网页的跨标签、移动端与键盘交互
         env:
           BROWSER_PATH: /usr/bin/google-chrome
-        run: npm run test:browser
+        run: |
+          npm run test:browser -- --self-test
+          npm run test:browser
       - name: 保存网页产物
         uses: actions/upload-artifact@v7
         with:

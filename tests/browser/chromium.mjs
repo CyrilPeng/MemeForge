@@ -223,6 +223,7 @@ export async function chromium(root, defer) {
         const cmd = (m, p) => call(m, p, sessionId)
         const errors = [],
           responses = [],
+          canceled = new Set(),
           inFlight = new Map()
         let closing = false
         pages.set(sessionId, (method, p) => {
@@ -234,6 +235,7 @@ export async function chromium(root, defer) {
               status: p.response.status,
             })
           if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+            if (method === 'Network.loadingFailed' && p.canceled) canceled.add(p.requestId)
             if (method === 'Network.loadingFinished' && inFlight.has(p.requestId))
               responses.push(inFlight.get(p.requestId))
             inFlight.delete(p.requestId)
@@ -246,6 +248,13 @@ export async function chromium(root, defer) {
               requestId: p.requestId,
               ...(!ok && { errorReason: 'BlockedByClient' }),
             }).catch((e) => {
+              // An aborted preview may invalidate the pause before the browser receives continue.
+              if (
+                url.origin === origin &&
+                e.message === 'Invalid InterceptionId.' &&
+                canceled.delete(p.networkId)
+              )
+                return
               if (!closing) errors.push(e.message)
             })
           }
