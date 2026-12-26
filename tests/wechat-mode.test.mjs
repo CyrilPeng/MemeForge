@@ -12,7 +12,7 @@ import {
 import { WECHAT_APPRECIATION_IDS, WECHAT_MATERIALS, defaultPlan } from '../server/specs.mjs'
 import JSZip from 'jszip'
 import sharp from 'sharp'
-import { normalizeWechatMaterial } from '../server/images.mjs'
+import { composeMaterial, normalizeWechatMaterial } from '../server/images.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
 import { confirmedJob, connectMockImage, fixture, json, listen, readBody } from './helpers.mjs'
 import { characterPlan } from './sticker-fixtures.mjs'
@@ -38,6 +38,50 @@ test('横幅保留延伸到边缘的积雪，同时识别大面积纯白底', as
   assert.deepEqual([...sample], [255, 255, 255])
   const blank = scene(rectangle(750, 400, 0, 0, 'white'), subject)
   await assert.rejects(normalizeWechatMaterial(blank, banner, '#8cde74'), /大面积白底/)
+})
+
+test('微信封面和图标清除主体外的大块灰雾，保留轮廓过渡与轮廓内的半透明细节', async () => {
+  for (const spec of WECHAT_MATERIALS.filter((item) => item.wechat.transparent)) {
+    const size = spec.width
+    const margin = Math.round(size * 0.05)
+    const left = Math.floor(size / 4)
+    const center = size / 2
+    const data = Buffer.alloc(size * size * 4)
+    const index = (x, y) => (y * size + x) * 4 + 3
+    // 模拟半透明方形底、中间角色及被其轮廓包围的半透明区域。
+    const square = (offset, rgba) => {
+      for (let y = offset; y < size - offset; y++)
+        data.fill(Buffer.from(rgba), index(offset, y) - 3, index(size - offset, y) - 3)
+    }
+    square(margin, [136, 136, 136, 18])
+    square(left, [255, 120, 60, 255])
+    square(center - 4, [240, 240, 240, 21])
+    const input = await sharp(data, { raw: { width: size, height: size, channels: 4 } })
+      .png()
+      .toBuffer()
+    const output = await sharp(await normalizeWechatMaterial(input, spec))
+      .raw()
+      .toBuffer()
+    assert.equal(output[index(margin + 3, center)], 0, spec.id)
+    assert.equal(output[index(left - 2, center)], 18)
+    assert.equal(output[index(left, center)], 255)
+    assert.equal(output[index(center, center)], 21)
+  }
+})
+
+test('干净透明底上的小面积浅色细节不触发微信背景清理', async () => {
+  const cover = WECHAT_MATERIALS.find(({ id }) => id === 'cover')
+  const source = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240"><circle cx="120" cy="120" r="90" fill="#c60"/><circle cx="30" cy="30" r="8" fill="#eee" opacity="0.1"/></svg>',
+  )
+  const png = await sharp(source).png().toBuffer()
+  const normal = await sharp(await composeMaterial(png, cover))
+    .raw()
+    .toBuffer()
+  const wechat = await sharp(await normalizeWechatMaterial(png, cover))
+    .raw()
+    .toBuffer()
+  assert.ok(wechat.equals(normal))
 })
 
 test('微信模式将宫格与三项物料排在同一任务中，失败后可只重试物料', async (t) => {

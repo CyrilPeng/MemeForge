@@ -630,12 +630,50 @@ export async function composeMaterial(
     .toBuffer()
 }
 
+// 模型有时会把透明底画成一整片淡灰色。只处理已排版的小图，外圈留白保证左上角透明。
+async function clearWechatHaze(png) {
+  const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+  const { width, height } = info
+  const size = width * height
+  const seen = new Uint8Array(size)
+  const queue = new Uint32Array(size)
+  const haze = []
+  let tail = 0
+  const alpha = (pixel) => data[pixel * 4 + 3]
+  const visit = (pixel) => {
+    if (seen[pixel] || alpha(pixel) > 32) return
+    seen[pixel] = 1
+    queue[tail++] = pixel
+  }
+  // 从外侧进入，保留封闭区域和轮廓附近两像素的细线、抗锯齿与半透明过渡。
+  const nearSubject = (x, y) => {
+    for (let row = Math.max(0, y - 2); row <= Math.min(height - 1, y + 2); row++)
+      for (let col = Math.max(0, x - 2); col <= Math.min(width - 1, x + 2); col++)
+        if (alpha(row * width + col) > 32) return true
+    return false
+  }
+  visit(0)
+  for (let head = 0; head < tail; head++) {
+    const pixel = queue[head]
+    const x = pixel % width
+    const y = Math.floor(pixel / width)
+    if (alpha(pixel) && !nearSubject(x, y)) haze.push(pixel)
+    if (x > 0) visit(pixel - 1)
+    if (x < width - 1) visit(pixel + 1)
+    if (y > 0) visit(pixel - width)
+    if (y < height - 1) visit(pixel + width)
+  }
+  if (haze.length <= size * 0.05) return png
+  for (const pixel of haze) data.fill(0, pixel * 4, pixel * 4 + 4)
+  return sharp(data, { raw: info }).png({ compressionLevel: 9 }).toBuffer()
+}
+
 export async function normalizeWechatMaterial(source, spec, background) {
   if (spec.wechat.transparent) {
     const clean = await removeEdgeBackground(source)
     const { opaque } = await inspectSubject(clean)
     if (opaque) throw new Error('图片背景未能分离，请重试生成透明底素材。')
-    return composeMaterial(clean, spec)
+    return clearWechatHaze(await composeMaterial(clean, spec))
   }
   const png = await sharp(source, SHARP_OPTIONS)
     .rotate()
