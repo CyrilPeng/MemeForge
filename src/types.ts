@@ -69,8 +69,11 @@ export type RepairSource = { asset: Asset & { width: number; height: number }; c
 export type StickerRepair =
   | { type: 'crop'; sourceId: string; crop: Crop }
   | { type: 'upload'; dataUrl: string }
+export type FrameOffset = { x: number; y: number }
+export type OffsetLimits = { left: number; right: number; up: number; down: number }
 export type GifEdit = {
   delays?: number[]
+  offsets?: (FrameOffset & { frame: number })[]
   replacement?: { frame: number; dataUrl: string }
 }
 export type SmokeResult =

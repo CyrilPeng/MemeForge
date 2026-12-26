@@ -33,6 +33,11 @@ const gifEditBody = z
   .object({
     assetId: z.string().uuid(),
     delays: z.array(z.number().int().min(10).max(10000).multipleOf(10)).min(2).max(60).optional(),
+    offsets: z
+      .array(z.object({ frame: frameNumber, x: z.number(), y: z.number() }))
+      .min(1, '请至少选择一帧进行平移。')
+      .max(60, '一次最多可平移 60 帧。')
+      .optional(),
     replacement: z
       .object({
         frame: frameNumber,
@@ -41,7 +46,10 @@ const gifEditBody = z
       })
       .optional(),
   })
-  .refine(({ delays, replacement }) => delays || replacement, '请调整时长或选择替换图片。')
+  .refine(
+    ({ delays, offsets, replacement }) => delays || offsets || replacement,
+    '请调整帧时长、位置或选择替换图片。',
+  )
 
 export function registerStickers(app, context) {
   const {
@@ -203,7 +211,7 @@ export function registerStickers(app, context) {
   app.put(gifFrames, async (request, response) => {
     const project = store.getProject(request.params.id)
     const stickerId = request.params.stickerId
-    const { assetId, delays, replacement } = gifEditBody.parse(request.body)
+    const { assetId, delays, offsets, replacement } = gifEditBody.parse(request.body)
     response.json(
       await editProject(project, async () => {
         const previous = currentGif(project, stickerId, assetId)
@@ -213,6 +221,7 @@ export function registerStickers(app, context) {
         const source = await renderGifArtwork(store, project, stickerId, previous)
         const bytes = await editStickerGif(source, {
           delays,
+          offsets,
           replacement: replacement && {
             frame: replacement.frame,
             bytes: (await readImageUpload(replacement.dataUrl)).bytes,

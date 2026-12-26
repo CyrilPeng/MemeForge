@@ -385,21 +385,90 @@ function indexOriginalFrame(data) {
   return { palette, indexed }
 }
 
+const MAX_FRAME_SHIFT = 24
+const shiftError = (frame, reason) =>
+  Object.assign(new Error(`第 ${frame} 帧${reason}`), { status: 400 })
+
+function frameShifts(offsets, pages, replacementFrame) {
+  if (offsets === undefined) return
+  if (!offsets.length || offsets.length > 60)
+    throw Object.assign(new Error('一次可平移 1 至 60 帧。'), { status: 400 })
+  const shifts = new Map()
+  for (const offset of offsets) {
+    const { frame, x, y } = offset
+    if (!Number.isInteger(frame) || frame < 1 || frame > pages)
+      throw shiftError(frame, '超出当前动图的帧数，请重新打开后再编辑。')
+    if (frame === replacementFrame) throw shiftError(frame, '不能同时替换和平移。')
+    if (shifts.has(frame)) throw shiftError(frame, '的平移量重复，请只设置一次。')
+    if (![x, y].every((value) => Number.isInteger(value) && Math.abs(value) <= MAX_FRAME_SHIFT))
+      throw shiftError(
+        frame,
+        `的平移量必须是 -${MAX_FRAME_SHIFT} 至 ${MAX_FRAME_SHIFT} 之间的整数。`,
+      )
+    if (!x && !y) throw shiftError(frame, '的横向和纵向平移量不能同时为零。')
+    shifts.set(frame, offset)
+  }
+  return shifts
+}
+
+function frameOffsetLimits(data, width, height) {
+  const limits = {
+    left: MAX_FRAME_SHIFT,
+    right: MAX_FRAME_SHIFT,
+    up: MAX_FRAME_SHIFT,
+    down: MAX_FRAME_SHIFT,
+  }
+  for (let i = 0; i < data.length; i += 4) {
+    if (!data[i + 3]) continue
+    const column = (i / 4) % width
+    const row = Math.floor(i / 4 / width)
+    limits.left = Math.min(limits.left, column)
+    limits.right = Math.min(limits.right, width - 1 - column)
+    limits.up = Math.min(limits.up, row)
+    limits.down = Math.min(limits.down, height - 1 - row)
+  }
+  return limits
+}
+
+function shiftFrame(data, { width, height }, { frame, x, y }) {
+  const { left, right, up, down } = frameOffsetLimits(data, width, height)
+  if (x < -left || x > right || y < -up || y > down)
+    throw shiftError(frame, '平移后会裁掉画面，请减小偏移量。')
+
+  const shifted = Buffer.alloc(data.length)
+  const rowBytes = (width - Math.abs(x)) * 4
+  const displacement = (y * width + x) * 4
+  for (let row = Math.max(0, -y); row < height - Math.max(0, y); row++) {
+    const start = (row * width + Math.max(0, -x)) * 4
+    data.copy(shifted, start + displacement, start, start + rowBytes)
+  }
+  return shifted
+}
+
 export async function encodeGif(
   frames,
   delay = 150,
-  { loop = 0, caption, preserveColors = false, requireExact = false } = {},
+  {
+    loop = 0,
+    caption,
+    preserveColors = false,
+    requireExact = false,
+    shifts,
+    replacementFrame,
+  } = {},
 ) {
   if (frames.length < 2) throw new Error('GIF 至少需要 2 帧')
   const gif = GIFEncoder()
   const text = caption && (await indexGifCaption(caption))
   const artworkColors = 255 - (text?.palette.length ?? 0)
   for (const [index, frame] of frames.entries()) {
-    const { data, info } = await sharp(frame)
+    const { data: source, info } = await sharp(frame)
       .resize(240, 240, { fit: 'contain', background: TRANSPARENT })
       .ensureAlpha()
       .raw()
       .toBuffer({ resolveWithObject: true })
+    const shift = shifts?.get(index + 1)
+    const data = shift ? shiftFrame(source, info, shift) : source
     for (let offset = 0; offset < data.length; offset += 4) {
       if (data[offset + 3] <= 127) {
         data[offset] = 0
@@ -409,8 +478,10 @@ export async function encodeGif(
       } else data[offset + 3] = 255
     }
     const exact = preserveColors && !text ? indexOriginalFrame(data) : null
-    if (requireExact && !exact)
-      throw Object.assign(new Error('原帧色彩超过单帧上限，无法无损保留选区外画面。'), {
+    // A newly uploaded replacement may need quantization. Every original frame must stay exact.
+    const keepOriginal = shifts && index + 1 !== replacementFrame
+    if (!exact && (requireExact || keepOriginal))
+      throw Object.assign(new Error(`第 ${index + 1} 帧色彩超过 GIF 单帧上限，无法无损保存。`), {
         status: 422,
       })
     const palette =
@@ -663,14 +734,18 @@ function readGifFrame(buffer, frame) {
     .toBuffer()
 }
 
-export async function editStickerGif(buffer, { delays, replacement, requireExact = false }) {
+export async function editStickerGif(
+  buffer,
+  { delays, offsets, replacement, requireExact = false },
+) {
   const { metadata } = await openStickerGif(buffer)
   const { pages, delay, loop } = metadata
   if (pages < 2 || pages > 60 || (delays && delays.length !== pages) || replacement?.frame > pages)
     throw Object.assign(new Error('帧数或帧编号与当前动图不符，请重新打开后再编辑。'), {
       status: 400,
     })
-  if (!replacement && delays) return retimeGif(buffer, delays)
+  const shifts = frameShifts(offsets, pages, replacement?.frame)
+  if (!replacement && !shifts && delays) return retimeGif(buffer, delays)
   const frames = []
   for (let frame = 1; frame <= pages; frame++) {
     frames.push(
@@ -683,7 +758,13 @@ export async function editStickerGif(buffer, { delays, replacement, requireExact
     )
   }
   const timing = delays ?? Array.from({ length: pages }, (_, index) => delay?.[index] ?? 150)
-  return encodeGif(frames, timing, { loop: loop ?? -1, preserveColors: true, requireExact })
+  return encodeGif(frames, timing, {
+    loop: loop ?? -1,
+    preserveColors: true,
+    requireExact,
+    shifts,
+    replacementFrame: replacement?.frame,
+  })
 }
 
 export async function reviewGif(buffer, frame) {
@@ -719,5 +800,11 @@ export async function reviewGif(buffer, frame) {
   const repeated = []
   for (let index = 1; index < pages; index++)
     if (difference(index - 1, index) < 0.015) repeated.push(index + 1)
-  return { frames: pages, delays: delay ?? [], repeated }
+  const review = { frames: pages, delays: delay ?? [], repeated }
+  if (pages <= 60)
+    review.offsetLimits = Array.from({ length: pages }, (_, index) => {
+      const start = index * frameSize
+      return frameOffsetLimits(data.subarray(start, start + frameSize), width, pageHeight)
+    })
+  return review
 }

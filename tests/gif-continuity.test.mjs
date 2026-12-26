@@ -24,7 +24,7 @@ function animation(poses, repeat = 0) {
         pixels.fill(color, offset, offset + w)
       }
     }
-    rect(65, 60, width, 110, body)
+    rect(65, 60 + (pose.y ?? 0), width, 110, body)
     rect(33, arm, 32, 30, 1)
     rect(85, 100, 30, 30, badge)
     if (!blink) {
@@ -111,6 +111,44 @@ test('多行分镜的主体和独立道具同步横跳只报告一条中等置�
     assert.match(message, /第 4 帧到第 5 帧/)
     assert.ok(message.includes('第 ' + poses.length + ' 帧到第 1 帧'))
   }
+})
+
+// The figure crouches onto the tray for several frames. A row offset affects
+// both drawings, while the tray itself stays level within the row.
+function contactSheet(count, step, left) {
+  return Array.from({ length: count }, (_, i) => {
+    const x = (i % 4) * step
+    const rowY = Math.floor(i / 4) * 2
+    const crouch = Math.round(16 * Math.sin((Math.PI * i) / (count - 1)))
+    return { x, y: rowY + crouch, tray: { x: left + x, y: 178 + rowY } }
+  })
+}
+
+test('主体连续多帧接触道具且各行高度有偏移时，按底座定位同步横跳', async () => {
+  for (const poses of [contactSheet(16, -4, 18), contactSheet(12, 3, 152)]) {
+    const issues = await inspectGifContinuity(animation(poses))
+    assert.deepEqual(
+      issues.map(({ code, frame, confidence }) => [code, frame, confidence]),
+      [['loop', poses.length, 'medium']],
+    )
+    assert.match(issues[0].message, /第 8 帧到第 9 帧/)
+    assert.ok(issues[0].message.includes('第 ' + poses.length + ' 帧到第 1 帧'))
+  }
+})
+
+test('连续接触时排除单次播放、整图平移、底座独立移动和小装饰', async () => {
+  const poses = contactSheet(16, -4, 18)
+  assert.deepEqual(await inspect(poses, -1), [])
+  assert.deepEqual(await inspect(poses.map(({ x, tray }) => ({ x, tray, y: tray.y - 178 }))), [])
+  const fixed = poses.map((pose) => ({ ...pose, tray: { ...pose.tray, x: 18 } }))
+  assert.deepEqual(await inspect(fixed), [['jump', 1]])
+  const small = poses.map((pose) => ({ ...pose, tray: { ...pose.tray, width: 12 } }))
+  assert.deepEqual(await inspect(small), [])
+  const lift = poses.map((pose, i) => ({
+    ...pose,
+    tray: { ...pose.tray, y: pose.tray.y - (i % 4) * 2 },
+  }))
+  assert.deepEqual(await inspect(lift), [])
 })
 
 test('主动平移、道具独立移动、小装饰和单次播放不推断为换行漂移', async () => {

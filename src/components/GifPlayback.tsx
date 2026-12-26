@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { FrameReplacement } from './GifFrameRedraw'
+import type { FrameOffset } from '../types'
 
 export default function GifPlayback({
   timeline,
   timing,
+  offsets,
   replacement,
   onError,
 }: {
   timeline: RefObject<HTMLDivElement | null>
   timing: number[]
+  offsets: Record<number, FrameOffset>
   replacement?: FrameReplacement
   onError: (message: string) => void
 }) {
@@ -43,7 +46,8 @@ export default function GifPlayback({
       const width = image.naturalWidth * scale
       const height = image.naturalHeight * scale
       context.clearRect(0, 0, 240, 240)
-      context.drawImage(image, (240 - width) / 2, (240 - height) / 2, width, height)
+      const { x, y } = offsets[index + 1] ?? { x: 0, y: 0 }
+      context.drawImage(image, (240 - width) / 2 + x, (240 - height) / 2 + y, width, height)
       setFrame(index + 1)
       timer = window.setTimeout(() => play(start), Math.ceil(end - elapsed))
     }
@@ -70,7 +74,7 @@ export default function GifPlayback({
       stopped = true
       clearTimeout(timer)
     }
-  }, [timeline, timing, replacement, onError])
+  }, [timeline, timing, replacement, offsets, onError])
 
   return (
     <figure className="gif-playback">

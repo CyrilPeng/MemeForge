@@ -155,6 +155,7 @@ export async function fixture({ browser, root }, name, defer) {
       'direct-repair',
       'identity-scores',
       'gif-timing',
+      'gif-position',
       'material-versions',
     ].includes(name)
       ? await (await import('../sticker-fixtures.mjs')).seedLegacyProject(store)

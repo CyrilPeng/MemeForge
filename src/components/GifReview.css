@@ -30,7 +30,7 @@
 }
 
 .gif-timeline button[aria-pressed='true'],
-.gif-neighbors [aria-current] img {
+.gif-neighbors [aria-current] .position-neighbor {
   box-shadow: inset 0 0 0 1px var(--primary);
 }
 
@@ -91,11 +91,6 @@
 .gif-neighbors button[aria-current] {
   color: var(--primary-hover);
   font-weight: 650;
-}
-
-.gif-review .gif-neighbors [aria-current] img,
-.gif-review .gif-neighbors button:hover img {
-  border-color: var(--primary);
 }
 
 .gif-review img {

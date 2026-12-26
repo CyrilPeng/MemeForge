@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ImagePlus, Play, Save, Square, WandSparkles } from 'lucide-react'
 import { api, readImageFile } from '../api'
-import type { GifEdit } from '../types'
+import type { FrameOffset, GifEdit, OffsetLimits } from '../types'
+import GifPosition, { positionStyle } from './GifPosition'
 import GifFrameRedraw, { type FrameReplacement, type RedrawTarget } from './GifFrameRedraw'
 import GifPlayback from './GifPlayback'
 import './GifReview.css'
 
-type FrameReview = { frames: number; delays: number[]; repeated: number[] }
+type FrameReview = {
+  frames: number
+  delays: number[]
+  repeated: number[]
+  offsetLimits?: OffsetLimits[]
+}
 type FrameEdit = { duration: number; speed: number }
 
 function roundedDelay(duration: number) {
@@ -37,6 +43,8 @@ export default function GifReview({
   const [reading, setReading] = useState(false)
   const [speed, setSpeed] = useState(1)
   const [edits, setEdits] = useState<Record<number, FrameEdit>>({})
+  const [offsets, setOffsets] = useState<Record<number, FrameOffset>>({})
+  const shifted = Object.keys(offsets).length > 0
   const [playing, setPlaying] = useState(false)
   const [playbackError, setPlaybackError] = useState('')
   const [replacement, setReplacement] = useState<FrameReplacement>()
@@ -122,7 +130,13 @@ export default function GifReview({
     onBusy?.(true)
     setEditError('')
     try {
-      await onSave?.({ delays: timingChanged ? timing : undefined, replacement })
+      await onSave?.({
+        delays: timingChanged ? timing : undefined,
+        replacement,
+        offsets: shifted
+          ? Object.entries(offsets).map(([key, delta]) => ({ frame: Number(key), ...delta }))
+          : undefined,
+      })
     } catch (failure) {
       setEditError((failure as Error).message)
     } finally {
@@ -189,10 +203,19 @@ export default function GifReview({
                       button.focus({ preventScroll: true })
                     }}
                   >
-                    <img src={preview(number)} alt="" width={54} height={54} loading="lazy" />
+                    <span className="position-thumb">
+                      <img
+                        src={preview(number)}
+                        alt=""
+                        width={54}
+                        height={54}
+                        loading="lazy"
+                        style={positionStyle(offsets[number])}
+                      />
+                    </span>
                     <strong>
                       {number}
-                      {replacement?.frame === number && ' *'}
+                      {(replacement?.frame === number || offsets[number]) && ' *'}
                     </strong>
                     <span>{Number.isFinite(delay) ? delay + 'ms' : '待填'}</span>
                   </button>
@@ -285,6 +308,7 @@ export default function GifReview({
               <GifPlayback
                 timeline={timeline}
                 timing={timing}
+                offsets={offsets}
                 replacement={replacement}
                 onError={failPlayback}
               />
@@ -298,15 +322,17 @@ export default function GifReview({
                     aria-current={index === 1 ? 'step' : undefined}
                     onClick={() => setFrame(number)}
                   >
-                    <img
-                      className="checkerboard"
-                      src={preview(number)}
-                      alt=""
-                      width={160}
-                      height={160}
-                    />
+                    <span className="position-neighbor checkerboard">
+                      <img
+                        style={positionStyle(offsets[number])}
+                        src={preview(number)}
+                        alt=""
+                        width={160}
+                        height={160}
+                      />
+                    </span>
                     {['上一帧', '当前帧', '下一帧'][index]} · {number}
-                    {replacement?.frame === number && ' *'}
+                    {(replacement?.frame === number || offsets[number]) && ' *'}
                   </button>
                 ))}
               </div>
@@ -329,7 +355,26 @@ export default function GifReview({
                     }}
                   />
                 </label>
-                {redraw && !replacement && (
+                <GifPosition
+                  frame={frame}
+                  limits={review.offsetLimits?.[frame - 1]}
+                  onSelect={selectFrame}
+                  previous={previous}
+                  next={next}
+                  preview={preview}
+                  offsets={offsets}
+                  locked={replacement?.frame === frame}
+                  disabled={working || !!disabled}
+                  onChange={(next) => {
+                    setPlaying(false)
+                    setOffsets(next)
+                    setEditError('')
+                  }}
+                />
+                {offsets[frame] && (
+                  <p className="field-note">重置当前帧位置或保存后，可替换这一帧。</p>
+                )}
+                {redraw && !replacement && !offsets[frame] && (
                   <div className="segmented" role="group" aria-label="替换方式">
                     <button
                       type="button"
@@ -353,7 +398,7 @@ export default function GifReview({
                     </button>
                   </div>
                 )}
-                {redraw && useAI && (
+                {redraw && useAI && !offsets[frame] && (
                   <div hidden={Boolean(replacement)}>
                     <GifFrameRedraw
                       key={frame}
@@ -370,7 +415,7 @@ export default function GifReview({
                     />
                   </div>
                 )}
-                {!useAI && !replacement && (
+                {!useAI && !replacement && !offsets[frame] && (
                   <label className="field">
                     用图片替换这一帧
                     <input
@@ -433,7 +478,7 @@ export default function GifReview({
                     {editError}
                   </p>
                 )}
-                {(timingChanged || replacement) && (
+                {(timingChanged || replacement || shifted) && (
                   <button
                     type="button"
                     className="button small primary"

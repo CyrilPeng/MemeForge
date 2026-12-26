@@ -553,6 +553,49 @@ function storyboardDrift(frames, edge) {
   return true
 }
 
+// A sustained press or reach can join the prop to the character for most of
+// the loop. Require at least three matching rows before tracking its base alone.
+function contactDrift(frames) {
+  if (frames.length < 12) return false
+  const shifts = frames.map((frame, i) => frame.x - frames.at(i - 1).x)
+  const wraps = shifts.filter((_, i) => i % 4 === 0)
+  const reset = wraps.reduce((sum, shift) => sum + shift, 0) / wraps.length
+  if (Math.abs(reset) < 6 || Math.abs(reset) > 15) return false
+  for (const [i, shift] of shifts.entries()) {
+    const expected = i % 4 ? -reset / 3 : reset
+    if (Math.abs(shift - expected) > 2) return false
+  }
+
+  const first = frames[0]
+  const prop = regions(silhouette(first.pixels), first.area * 0.05)
+    .slice(1)
+    .find((blob) => blob.minY > first.y && (blob.maxX < first.x || blob.minX > first.x))
+  if (!prop) return false
+
+  // The sheet may also have a vertical offset between rows. Within each row
+  // both ends of the foot must follow the same horizontal shift on level ground.
+  const bandHeight = 16
+  let rowBottom = prop.maxY
+  const heights = []
+  for (const [i, frame] of frames.entries()) {
+    const mask = silhouette(frame.pixels)
+    const bottom = Math.floor(mask.lastIndexOf(1) / SIZE)
+    mask.fill(0, 0, Math.max(0, bottom + 1 - bandHeight) * SIZE)
+    const shift = ((i % 4) * reset) / 3
+    const base = regions(mask, frame.area * 0.03).find(
+      (blob) =>
+        Math.abs(blob.minX + shift - prop.minX) <= 2 &&
+        Math.abs(blob.maxX + shift - prop.maxX) <= 2,
+    )
+    if (!base) return false
+    if (i && i % 4 === 0) rowBottom = base.maxY
+    if (Math.abs(base.maxY - rowBottom) > 2) return false
+    heights.push(base.maxY - frame.y)
+  }
+  // A character travelling with its prop as a rigid unit keeps this distance.
+  return Math.max(...heights) - Math.min(...heights) >= 6
+}
+
 // A frame which is the previous one moved or turned as a whole is not a limb
 // change, however large the silhouette difference looks.
 function rigidMotion(before, after) {
@@ -605,7 +648,7 @@ export async function inspectGifContinuity(bytes, { signal } = {}) {
   if (
     repeat &&
     [8, 12, 16].includes(pages) &&
-    (storyboardDrift(frames, 'minX') || storyboardDrift(frames, 'maxX'))
+    (storyboardDrift(frames, 'minX') || storyboardDrift(frames, 'maxX') || contactDrift(frames))
   ) {
     const wraps = Array.from({ length: pages / 4 }, (_, row) => {
       const end = (row + 1) * 4
