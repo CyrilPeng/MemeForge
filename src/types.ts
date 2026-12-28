@@ -18,7 +18,7 @@ export type Plan = {
   wechatName?: string
   character: string
   style: string
-  count: 8 | 16 | 24
+  count: number
   textMode: 'none' | 'caption' | 'text-only'
   introduction: string
   stickers: StickerPlan[]

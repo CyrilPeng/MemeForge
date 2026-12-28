@@ -148,7 +148,7 @@ export default function ChatPanel({
                       {message.proposal.stickers.slice(0, 6).map((item) => (
                         <span key={item.id}>{item.label}</span>
                       ))}
-                      <span>+{message.proposal.count - 6}</span>
+                      {message.proposal.count > 6 && <span>+{message.proposal.count - 6}</span>}
                     </div>
                     <button
                       className="button small primary full"

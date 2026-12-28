@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Check, ImagePlus, LoaderCircle, Save, Sparkles, X } from 'lucide-react'
 import type { Plan, Project } from '../types'
 import { DEFAULT_LABELS } from '../constants'
+import StickerCountPicker from './StickerCountPicker'
 import { api, ApiError } from '../api'
 import { planDraftQueue } from '../plan-draft-queue'
 import {
@@ -120,7 +121,7 @@ export default function PlanEditor({
       storedId,
     )
   }
-  function setCount(count: 8 | 16 | 24) {
+  function setCount(count: number) {
     const stickers = draft.stickers.slice(0, count)
     const used = new Set(stickers.map((item) => item.label))
     for (let index = stickers.length; index < count; index++) {
@@ -246,22 +247,14 @@ export default function PlanEditor({
         <div className="form-row">
           <div className="field">
             一套做多少张？
-            <div className="segmented" role="group" aria-label="表情数量">
-              {([8, 16, 24] as const).map((count) => (
-                <button
-                  key={count}
-                  type="button"
-                  className={draft.count === count ? 'active' : ''}
-                  aria-pressed={draft.count === count}
-                  onClick={() => {
-                    setSaved(false)
-                    setCount(count)
-                  }}
-                >
-                  {count} 张
-                </button>
-              ))}
-            </div>
+            <StickerCountPicker
+              value={draft.count}
+              onChange={(count) => {
+                setSaved(false)
+                setCount(count)
+              }}
+            />
+            <small>支持 4–48 张；大套装建议分批生成。</small>
           </div>
           <label className="field">
             表情类型

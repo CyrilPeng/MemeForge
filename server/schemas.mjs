@@ -2,6 +2,12 @@ import { z } from 'zod'
 import { isLoopbackUrl, sameServiceOrigin } from '../shared/loopback.mjs'
 import { MATERIAL_SPECS, WECHAT_APPRECIATION_IDS } from './specs.mjs'
 
+// 表情数量是专辑级别的设置，与 GIF 帧数、质检批次分开校验。
+export const MIN_STICKER_COUNT = 4
+export const MAX_STICKER_COUNT = 48
+export const STICKER_COUNT_PRESETS = Object.freeze([8, 9, 12, 16, 24])
+export const stickerCountSchema = z.number().int().min(MIN_STICKER_COUNT).max(MAX_STICKER_COUNT)
+
 const httpUrl = z
   .string()
   .trim()
@@ -167,10 +173,10 @@ const planFields = z.object({
   wechatName: z.string().trim().max(20).optional(),
   character: z.string().max(3000),
   style: z.string().max(1000),
-  count: z.union([z.literal(8), z.literal(16), z.literal(24)]),
+  count: stickerCountSchema,
   textMode: z.enum(['none', 'caption', 'text-only']).default('caption'),
   introduction: z.string().max(80, '介绍最多 80 个字').default(''),
-  stickers: z.array(stickerPlanSchema).min(8).max(24),
+  stickers: z.array(stickerPlanSchema).min(MIN_STICKER_COUNT).max(MAX_STICKER_COUNT),
 })
 
 export const planSchema = planFields.superRefine((plan, context) => {
@@ -200,8 +206,8 @@ export const planDraftSchema = z.object({
           caption: z.string().max(24),
         }),
       )
-      .min(8)
-      .max(24),
+      .min(MIN_STICKER_COUNT)
+      .max(MAX_STICKER_COUNT),
   }),
 })
 
@@ -228,7 +234,7 @@ export const wechatAppreciationIdsSchema = z
 export const jobSchema = gifOptionsSchema
   .extend({
     kind: z.enum(['portrait', 'stickers', 'gif', 'materials']),
-    ids: z.array(z.string().max(40)).max(24).optional(),
+    ids: z.array(z.string().max(40)).max(MAX_STICKER_COUNT).optional(),
     trialIds: z
       .array(z.string().regex(/^\d{2}$/))
       .min(2)

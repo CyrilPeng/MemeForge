@@ -1,5 +1,9 @@
 import type { Job, JobParameters } from './types'
 
+export const STICKER_COUNT_MIN = 4
+export const STICKER_COUNT_MAX = 48
+export const STICKER_COUNT_PRESETS = [8, 9, 12, 16, 24] as const
+
 export const ANIMATION_BEATS = [
   ['start', '起手'],
   ['action', '动作'],

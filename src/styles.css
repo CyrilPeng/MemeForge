@@ -2206,6 +2206,53 @@ select:focus-visible {
   box-shadow: 0 1px 3px #3b5b3510;
   font-weight: 600;
 }
+.sticker-count-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 7px;
+}
+.sticker-count-picker .segmented {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.custom-count-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 39px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8faf4;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.custom-count-field.active {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: #f1f7ec;
+}
+.custom-count-field input {
+  width: 58px;
+  min-height: 29px;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: center;
+}
+.custom-count-field input[aria-invalid='true'] {
+  border-color: var(--danger, #b5493d);
+}
+.custom-count-field small {
+  color: var(--muted);
+  font-size: 10px;
+}
 .detail-prompt {
   padding: 10px 12px;
   background: #f8faf4;

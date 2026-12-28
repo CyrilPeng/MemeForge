@@ -37,6 +37,7 @@ import { flushPlanDraft } from './plan-draft-queue'
 import { useServiceConnection } from './useServiceConnection'
 import type { CaptionEditBase, CaptionSettings } from '../shared/sticker-download.mjs'
 import { jobName, JOB_STATES, retryJobParameters, STEPS, type Step } from './constants'
+import StickerCountPicker from './components/StickerCountPicker'
 import type {
   Asset,
   Finding,
@@ -173,7 +174,7 @@ export default function App() {
   const navigation = useRef(0)
   const [selecting, setSelecting] = useState(false)
   const [newName, setNewName] = useState('')
-  const [newCount, setNewCount] = useState<8 | 16 | 24>(16)
+  const [newCount, setNewCount] = useState(16)
   const [newTextOnly, setNewTextOnly] = useState(false)
   const [newWechatMode, setNewWechatMode] = useState(false)
   const [newAppreciationIds, setNewAppreciationIds] = useState<string[]>([])
@@ -1897,18 +1898,8 @@ export default function App() {
           </label>
           <div className="field">
             表情数量
-            <div className="segmented">
-              {([8, 16, 24] as const).map((count) => (
-                <button
-                  key={count}
-                  className={newCount === count ? 'active' : ''}
-                  aria-pressed={newCount === count}
-                  onClick={() => setNewCount(count)}
-                >
-                  {count} 张
-                </button>
-              ))}
-            </div>
+            <StickerCountPicker value={newCount} onChange={setNewCount} />
+            <small>可选常用套装，也可以自定义 4–48 张。</small>
           </div>
           <WechatModeSwitch
             enabled={newWechatMode}

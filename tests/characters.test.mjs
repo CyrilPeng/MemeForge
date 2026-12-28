@@ -251,3 +251,18 @@ test('系列对话可以改变文字模式，主题起草则保留作品当前�
     'none',
   )
 })
+
+test('角色系列支持 48 张并为每张生成稳定标签', async (t) => {
+  const { request, input } = await source(t)
+  const character = await request('/characters', 'POST', input, 201)
+  const created = await request(
+    '/characters/' + character.id + '/projects',
+    'POST',
+    { ...nextAlbum(character), count: 48 },
+    201,
+  )
+  assert.equal(created.plan.count, 48)
+  assert.equal(created.plan.stickers.length, 48)
+  assert.equal(created.plan.stickers.at(-1).id, '48')
+  assert.ok(created.plan.stickers.every(({ label }) => label))
+})

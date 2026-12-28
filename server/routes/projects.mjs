@@ -16,8 +16,10 @@ import {
   animationSchema,
   captionSettingsSchema,
   imageUploadSchema,
+  MAX_STICKER_COUNT,
   planDraftSchema,
   planSchema,
+  stickerCountSchema,
   supportsPlanning,
   wechatAppreciationIdsSchema,
 } from '../schemas.mjs'
@@ -110,7 +112,7 @@ export function registerProjects(app, context) {
     const input = z
       .object({
         name: z.string().trim().max(20).optional(),
-        count: z.union([z.literal(8), z.literal(16), z.literal(24)]).default(16),
+        count: stickerCountSchema.default(16),
         textMode: z.enum(['none', 'text-only']).default('none'),
         wechatMode: z.boolean().default(false),
         wechatAppreciationIds: wechatAppreciationIdsSchema.optional(),
@@ -284,7 +286,7 @@ export function registerProjects(app, context) {
         z
           .array(z.string().regex(/^\d{2}$/))
           .min(1)
-          .max(24)
+          .max(MAX_STICKER_COUNT)
           .parse(request.body?.ids),
       )
       const stickers = project.plan.stickers.filter(({ id }) => ids.has(id))

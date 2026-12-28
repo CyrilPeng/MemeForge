@@ -22,6 +22,7 @@ import {
 import type { Project, Settings } from '../types'
 import Modal from './Modal'
 import './character-library.css'
+import StickerCountPicker from './StickerCountPicker'
 
 type Source = { mode: 'save'; project: Project } | { mode: 'edit'; character: Character }
 type Screen =
@@ -367,19 +368,8 @@ function SeriesForm({
           </label>
           <div className="field">
             表情数量
-            <div className="segmented" role="group" aria-label="表情数量">
-              {([8, 16, 24] as const).map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  className={count === value ? 'active' : ''}
-                  aria-pressed={count === value}
-                  onClick={() => setCount(value)}
-                >
-                  {value} 张
-                </button>
-              ))}
-            </div>
+            <StickerCountPicker value={count} onChange={setCount} />
+            <small>支持 4–48 张；9 张适合九宫格专辑。</small>
           </div>
           <details className="character-history">
             <summary>历史专辑与创意 · {item.history.length} 份作品</summary>

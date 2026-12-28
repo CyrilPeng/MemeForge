@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import sharp from 'sharp'
 import { z } from 'zod'
-import { imageUploadSchema } from './schemas.mjs'
+import { imageUploadSchema, MAX_STICKER_COUNT, stickerCountSchema } from './schemas.mjs'
 import { defaultPlan } from './specs.mjs'
 import { readImageUpload } from './sticker-assets.mjs'
 
@@ -50,7 +50,7 @@ export const seriesSchema = z.object({
   revision,
   theme: z.string().trim().min(1, '请填写新主题。').max(500),
   name: z.string().trim().min(1).max(20),
-  count: z.union([z.literal(8), z.literal(16), z.literal(24)]),
+  count: stickerCountSchema,
   referenceIds: z.array(z.uuid()).max(3),
 })
 
@@ -76,7 +76,7 @@ function album(project) {
 
 function seriesStickers({ history, theme, published }, count) {
   const used = new Set(history.flatMap(({ labels }) => labels))
-  const defaults = defaultPlan(24).stickers
+  const defaults = defaultPlan(MAX_STICKER_COUNT).stickers
   const repeated = (item) => used.has(item.label) || published.includes(item.label)
   return defaults
     .sort((a, b) => Number(repeated(a)) - Number(repeated(b)))

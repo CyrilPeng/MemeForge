@@ -11,7 +11,13 @@ import {
   projectSnapshotSchema,
   readProjectZipEntry,
 } from './project-backup.mjs'
-import { planSchema, wechatAppreciationIdsSchema } from './schemas.mjs'
+import {
+  MAX_STICKER_COUNT,
+  MIN_STICKER_COUNT,
+  planSchema,
+  stickerCountSchema,
+  wechatAppreciationIdsSchema,
+} from './schemas.mjs'
 import { MATERIAL_SPECS, WECHAT_APPRECIATION_IDS } from './specs.mjs'
 import { materialSignature, rememberMaterial, stickerSignature } from './versions.mjs'
 
@@ -29,7 +35,7 @@ const exportManifest = z.object({
         bytes: z.number().int().positive().max(MAX_PROJECT_ASSET),
       }),
     )
-    .max(24 * 3 + MATERIAL_SPECS.length),
+    .max(MAX_STICKER_COUNT * 3 + MATERIAL_SPECS.length),
 })
 
 const archiveSchema = z.discriminatedUnion('schemaVersion', [
@@ -40,6 +46,7 @@ const archiveSchema = z.discriminatedUnion('schemaVersion', [
     plan: z.object({
       name: z.string().min(1).max(20),
       textMode: z.enum(['none', 'caption', 'text-only']),
+      count: stickerCountSchema.optional(),
       stickers: z
         .array(
           z.object({
@@ -49,7 +56,7 @@ const archiveSchema = z.discriminatedUnion('schemaVersion', [
           }),
         )
         .min(1)
-        .max(24),
+        .max(MAX_STICKER_COUNT),
     }),
   }),
 ])
@@ -60,9 +67,15 @@ function editableSelection(selection) {
   const labels = new Set(stickers.map((item) => item.label))
   const highest = Math.max(
     stickers.length,
-    ...stickers.map((item) => Number(item.id)).filter((i) => i <= 24),
+    ...stickers
+      .map((item) => Number(item.id))
+      .filter((i) => Number.isInteger(i) && i >= 1 && i <= MAX_STICKER_COUNT),
   )
-  const count = [8, 16, 24].find((n) => n >= highest)
+  // Full archives already carry the exact count. Subset exports from older versions do not;
+  // keep their historical 8-slot behavior for the first eight slots, while preserving
+  // nine-or-more custom counts instead of rounding to 16/24.
+  const inferred = selection.count ?? (highest <= 8 ? 8 : highest)
+  const count = Math.min(MAX_STICKER_COUNT, Math.max(MIN_STICKER_COUNT, inferred))
   // Fill only with newly generated empty slots, never metadata from withheld stickers.
   for (let i = 1; stickers.length < count; i++) {
     const id = String(i).padStart(2, '0')

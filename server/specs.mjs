@@ -116,11 +116,14 @@ export function defaultPlan(count = 16) {
     count,
     textMode: 'none',
     introduction: '',
-    stickers: DEFAULT_LABELS.slice(0, count).map((label, index) => ({
-      id: String(index + 1).padStart(2, '0'),
-      label,
-      caption: label,
-      prompt: `表现「${label}」的情绪和动作，适合日常聊天。`,
-    })),
+    stickers: Array.from({ length: count }, (_, index) => {
+      const label = DEFAULT_LABELS[index] ?? `表情${String(index + 1).padStart(2, '0')}`
+      return {
+        id: String(index + 1).padStart(2, '0'),
+        label,
+        caption: label,
+        prompt: `表现「${label}」的情绪和动作，适合日常聊天。`,
+      }
+    }),
   }
 }

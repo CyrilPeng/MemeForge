@@ -1,13 +1,17 @@
 import { z } from 'zod'
-import { captionQuery } from '../schemas.mjs'
+import { MAX_STICKER_COUNT, captionQuery } from '../schemas.mjs'
 import { exportProject, createExport, validateExport } from '../export.mjs'
 
 const exportQuery = z.object({
   profile: z.enum(['archive', 'wechat-static', 'wechat-animated']).default('archive'),
   ids: z
     .string()
-    .regex(/^\d{2}(,\d{2}){0,23}$/u)
+    .regex(/^\d{2}(,\d{2})*$/u)
     .transform((value) => value.split(','))
+    .refine(
+      (ids) => ids.length <= MAX_STICKER_COUNT,
+      '选择的表情不能超过 ' + MAX_STICKER_COUNT + ' 张。',
+    )
     .optional(),
   compress: z
     .enum(['true', 'false'])
