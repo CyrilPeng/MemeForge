@@ -280,6 +280,8 @@ npm ci
 npm run dev
 ```
 
+Windows 用户也可以双击项目根目录的 [start-dev.cmd](start-dev.cmd) 一键启动调试工作台。脚本会检查 Node.js 和依赖是否已安装，随后在当前窗口显示前端与 API 日志；按 Ctrl+C 会同时停止两个开发服务。它不会自动安装依赖，也不会删除或重置 .data。启动后访问 http://127.0.0.1:5173/。
+
 前端位于 `127.0.0.1:5173`，API 默认位于 `127.0.0.1:8787`。可复制 [环境变量示例](.env.example) 为 `.env` 提供初始配置。运行 `npm run build` 后，可用 `npm start` 通过同一个端口运行生产工作台。
 
 ```sh
