@@ -1215,6 +1215,7 @@ export default function App() {
               onRetry={requestGeneration}
               onResume={resumeJob}
               onSuite={openSuite}
+              onStudio={() => changeView('studio')}
             />
           ) : (
             <>

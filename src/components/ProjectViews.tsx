@@ -823,12 +823,14 @@ export function ActivityView({
   onRetry,
   onResume,
   onSuite,
+  onStudio,
 }: {
   project: Project
   busy: boolean
   onRetry: (parameters: JobParameters) => void
   onResume: (job: Job) => void
   onSuite: (job: Job) => void
+  onStudio: () => void
 }) {
   const imageCalls = project.usage.filter(
     (item) => item.kind === 'image' || item.kind === 'gif',
@@ -879,6 +881,9 @@ export function ActivityView({
           <div className="empty-activity">
             <History aria-hidden="true" size={30} />
             <p>还没有生成任务。</p>
+            <button className="button secondary" onClick={onStudio}>
+              返回工作台
+            </button>
           </div>
         ) : (
           project.jobs.map((job) => (
@@ -960,6 +965,9 @@ export function ActivityView({
           <div className="empty-activity">
             <Zap aria-hidden="true" size={30} />
             <p>尚未调用真实模型。开启真实模式后，用量会出现在这里。</p>
+            <button className="button secondary" onClick={onStudio}>
+              返回工作台
+            </button>
           </div>
         ) : (
           <div className="usage-table">
