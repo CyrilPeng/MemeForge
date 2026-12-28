@@ -53,7 +53,6 @@ import type {
   SyncState,
   WechatProfile,
 } from './types'
-import Artwork from './components/Artwork'
 import Modal from './components/Modal'
 import WorkspaceNavigation from './components/WorkspaceNavigation'
 import ChatPanel from './components/ChatPanel'
@@ -1111,21 +1110,6 @@ export default function App() {
           ))}
         </div>
         <div className="sidebar-bottom">
-          <div className="connection-card">
-            <span className="connection-spark">
-              <Sparkles aria-hidden="true" size={19} />
-            </span>
-            <h3>你的模型，你的灵感</h3>
-            <p>
-              接入自己的 LLM 和生图
-              <br />
-              让创作自由一点。
-            </p>
-            <button onClick={() => setShowSettings(true)}>
-              连接我的模型
-              <ArrowRight aria-hidden="true" size={14} />
-            </button>
-          </div>
           <button className="sidebar-settings" onClick={() => setShowSettings(true)}>
             <Settings2 aria-hidden="true" size={18} />
             模型连接
@@ -1252,13 +1236,18 @@ export default function App() {
                         <span className="tiny-dot" />
                       )}
                       {completed === project.plan.count
-                        ? '可导出'
+                        ? gifCount === project.plan.count && stepComplete[4]
+                          ? '整套可导出'
+                          : '静态图可导出'
                         : project.characterLocked
                           ? '已定妆'
                           : '草稿'}
                     </span>
                   </div>
-                  <p>从一个小角色，到一整套有温度的表情。</p>
+                  <p>
+                    静态 {completed}/{project.plan.count} · GIF {gifCount}/{project.plan.count} ·{' '}
+                    {project.characterLocked ? '角色已定妆' : '等待定妆'}
+                  </p>
                 </div>
                 <div className="workspace-actions">
                   <button
@@ -1267,52 +1256,46 @@ export default function App() {
                     onClick={() => openSuite(lastSuite)}
                   >
                     <WandSparkles aria-hidden="true" size={16} />
-                    整套创作
+                    批量生成
                   </button>
                   <button className="button secondary" onClick={() => changeStep('idea')}>
                     <Settings2 aria-hidden="true" size={16} />
                     需求清单
                   </button>
-                  <button
-                    className="button primary"
-                    disabled={!completed}
-                    onClick={() => setShowExport('project')}
-                  >
-                    <Download aria-hidden="true" size={16} />
-                    导出素材包
-                  </button>
+                  {completed ? (
+                    <button className="button primary" onClick={() => setShowExport('project')}>
+                      <Download aria-hidden="true" size={16} />
+                      导出素材包
+                    </button>
+                  ) : (
+                    <button
+                      className="button primary"
+                      onClick={() =>
+                        changeStep(
+                          step === 'idea'
+                            ? project.plan.textMode === 'text-only'
+                              ? 'stickers'
+                              : project.characterLocked
+                                ? 'stickers'
+                                : project.plan.character || project.references.length
+                                  ? 'portrait'
+                                  : 'idea'
+                            : step === 'portrait'
+                              ? 'stickers'
+                              : step === 'stickers'
+                                ? 'gif'
+                                : 'materials',
+                        )
+                      }
+                    >
+                      <ArrowRight aria-hidden="true" size={16} />
+                      继续制作
+                    </button>
+                  )}
                 </div>
               </div>
               <div className="studio-layout">
                 <div className="creative-canvas">
-                  <section className="inspiration-banner">
-                    <div>
-                      <span className="banner-overline">
-                        <Sparkles aria-hidden="true" size={12} />
-                        让灵感，长出表情
-                      </span>
-                      <h2>
-                        小小的角色，
-                        <br />
-                        装得下你的每一种心情。
-                      </h2>
-                      <p>静态、动图、上架素材，一起做好。</p>
-                    </div>
-                    <div className="banner-art" aria-hidden="true">
-                      <span className="banner-orbit" />
-                      <div className="floating-sticker one">
-                        <Artwork index={7} />
-                      </div>
-                      <div className="floating-sticker two">
-                        <Artwork index={6} />
-                      </div>
-                      <div className="floating-sticker three">
-                        <Artwork index={2} />
-                      </div>
-                      <span className="banner-star star-one">✦</span>
-                      <span className="banner-star star-two">✧</span>
-                    </div>
-                  </section>
                   <nav className="workflow-steps" aria-label="表情包创作步骤">
                     {STEPS.map((item, index) => (
                       <button
@@ -1467,7 +1450,7 @@ export default function App() {
                       <header className="gallery-heading">
                         <div>
                           <h2>
-                            {step === 'gif' ? '让小可爱，动起来' : '一整套可爱，正在集合'}
+                            {step === 'gif' ? '动图制作' : '整套生成'}
                             <span>
                               {step === 'gif'
                                 ? `${gifCount} 个 GIF`
@@ -1765,7 +1748,7 @@ export default function App() {
                       {shownStickers.length === 0 && (
                         <div className="no-gif-state">
                           <Clapperboard aria-hidden="true" size={34} />
-                          <h3>还没有动起来的小可爱</h3>
+                          <h3>还没有可制作的动图</h3>
                           <p>从已有静态表情里，挑一张试试。</p>
                           <button
                             className="button secondary"
@@ -1807,11 +1790,7 @@ export default function App() {
                           )}
                         </span>
                         <div>
-                          <h3>
-                            {step === 'gif'
-                              ? '最后，为小可爱准备上架物料'
-                              : '满意了？让喜欢的几张动起来。'}
-                          </h3>
+                          <h3>{step === 'gif' ? '准备上架物料' : '从已完成的静态图制作动图'}</h3>
                           <p>
                             {step === 'gif'
                               ? '封面、横幅、聊天图标和赞赏图，一起做好。'
@@ -1848,7 +1827,7 @@ export default function App() {
           )}
         </main>
         <footer className="app-footer">
-          <span>Meme Forge · 让每一个小灵感，都有表情</span>
+          <span>Meme Forge · 本地创作工作台</span>
           {version && <span>个人工作台 v{version}</span>}
         </footer>
       </div>
@@ -2142,11 +2121,7 @@ export default function App() {
         </Modal>
       )}
       {showHelp && (
-        <Modal
-          title="把小灵感，做成一整套表情"
-          eyebrow="A QUICK LITTLE GUIDE"
-          onClose={() => setShowHelp(false)}
-        >
+        <Modal title="使用说明" eyebrow="WORKFLOW GUIDE" onClose={() => setShowHelp(false)}>
           <div className="help-steps">
             {[
               [
@@ -2181,9 +2156,9 @@ export default function App() {
             <span>图像创作使用你在「模型连接」配置的生图服务。纯文字表情由本地排版。</span>
           </div>
           <footer className="modal-footer">
-            <span>你的作品，会自动保存在本机</span>
+            <span>作品会自动保存在本机</span>
             <button className="button primary" onClick={() => setShowHelp(false)}>
-              开始探索
+              返回工作台
               <ArrowRight aria-hidden="true" size={16} />
             </button>
           </footer>

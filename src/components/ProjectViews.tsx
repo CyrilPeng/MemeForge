@@ -22,6 +22,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Settings2,
   Sparkles,
   Type,
   UnlockKeyhole,
@@ -63,8 +64,8 @@ export function PortraitPanel({
     <section className="portrait-panel">
       <div className="section-heading">
         <div>
-          <h2>给你的角色，定个样子</h2>
-          <p>确定脸、配色和标志性细节，整套表情都从这里开始。</p>
+          <h2>角色定妆</h2>
+          <p>锁定外观、配色和标志性细节，保证整套表情保持一致。</p>
         </div>
       </div>
       <div className="portrait-content">
@@ -74,14 +75,23 @@ export function PortraitPanel({
           ) : (
             <div className="empty-portrait">
               <ImagePlus aria-hidden="true" size={42} strokeWidth={1.3} />
-              <span>角色的样子，还在想象中</span>
+              <span>先填写角色设定或上传参考图</span>
               <button
                 className="button primary"
-                disabled={busy || (!project.plan.character && !project.references.length)}
-                onClick={onGenerate}
+                disabled={busy}
+                onClick={project.plan.character || project.references.length ? onGenerate : onEdit}
               >
-                <Sparkles aria-hidden="true" size={16} />
-                生成第一张定妆图
+                {project.plan.character || project.references.length ? (
+                  <>
+                    <Sparkles aria-hidden="true" size={16} />
+                    生成第一张定妆图
+                  </>
+                ) : (
+                  <>
+                    <Settings2 aria-hidden="true" size={16} />
+                    去填写角色设定
+                  </>
+                )}
               </button>
             </div>
           )}
@@ -306,11 +316,11 @@ export function MaterialsPanel({
     <section className="materials-panel">
       <div className="section-heading">
         <div>
-          <h2>让你的表情，有一个完整的家</h2>
+          <h2>上架物料</h2>
           <p>
             {textOnly
               ? '使用已完成的文字表情制作物料。'
-              : '横幅、封面和赞赏图，按常用投稿尺寸准备好。'}
+              : '按投稿尺寸生成横幅、封面、图标和可选赞赏图。'}
           </p>
         </div>
         <button
@@ -516,7 +526,7 @@ export function MaterialsPanel({
           <FolderHeart aria-hidden="true" size={27} />
         </span>
         <div>
-          <h3>喜欢这套小可爱？把它带走吧。</h3>
+          <h3>导出当前作品</h3>
           <p>
             {requiredReady}/{requiredSpecs.length} 项
             {project.wechatMode ? '微信必备物料' : '上架物料'}
@@ -832,7 +842,7 @@ export function ActivityView({
       <div className="page-heading">
         <div>
           <span className="eyebrow">CREATION LOG</span>
-          <h1>每次创作，都有迹可循</h1>
+          <h1>生成记录</h1>
           <p>查看当前作品的生成任务与模型调用用量。</p>
         </div>
         <span className="soft-tag">{project.plan.name}</span>

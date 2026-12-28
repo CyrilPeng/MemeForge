@@ -76,7 +76,7 @@ export default function ChatPanel({
           <Sparkles aria-hidden="true" size={21} />
         </span>
         <div>
-          <h2>你的创作搭档</h2>
+          <h2>需求助手</h2>
           <span>
             <i />
             {settings.canPlan ? settings.chat.model : 'LLM 待连接'}
@@ -96,16 +96,16 @@ export default function ChatPanel({
           <span className="welcome-icon">
             <MessageCircle aria-hidden="true" size={27} strokeWidth={1.6} />
           </span>
-          <h3>每个小想法，都值得被画出来</h3>
+          <h3>描述你的创作需求</h3>
           <p>
-            说说你的角色和想要的感觉，
+            输入角色、主题和想要的表情，
             <br />
-            我们一起把它变成一整套表情。
+            先生成一份可编辑的方案。
           </p>
         </div>
         {showIdeas && settings.canPlan && (
           <div className="idea-buttons">
-            <span>还没有灵感？试试这些</span>
+            <span>示例需求</span>
             {IDEAS.map((idea) => (
               <button
                 key={idea}
@@ -183,7 +183,7 @@ export default function ChatPanel({
                 <span />
                 <span />
                 <span />
-                <small>正在琢磨你的灵感…</small>
+                <small>正在生成方案…</small>
               </div>
             </div>
           )}

@@ -54,7 +54,7 @@ export async function suiteReview(fx) {
     })
 
     const desktop = await fx.tab(a)
-    await desktop.click('.workspace-actions button', '整套创作')
+    await desktop.click('.workspace-actions button', '批量生成')
     await desktop.wait('试做估算已显示', () => !!document.querySelector('.suite-estimate'))
     await desktop.click('.suite-modes button', '仅质检')
     await desktop.wait('本地质检估算已显示', () => !!document.querySelector('.suite-estimate'))
@@ -128,7 +128,7 @@ export async function suiteReview(fx) {
     assert.equal(calls.filter((url) => url === '/images/edits').length, 1)
     await phone.wait('新版本已生效', () => !document.querySelector('.gif-comparison'))
     await phone.key('Escape')
-    await phone.click('.workspace-actions button', '整套创作')
+    await phone.click('.workspace-actions button', '批量生成')
     await phone.wait(
       '旧报告标注已替换并隐藏修复按钮',
       (s) =>

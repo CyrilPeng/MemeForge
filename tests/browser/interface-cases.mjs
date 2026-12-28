@@ -418,7 +418,7 @@ async function staleSuiteEstimate(fx) {
   }
   await change('另一窗口的八张', 8)
   const start = page.responses.length
-  await page.click('.workspace-actions button', '整套创作')
+  await page.click('.workspace-actions button', '批量生成')
   await received(page, start, suite + '/estimate', 409)
   await page.wait(
     '报价前发现作品变更，刷新作品后仍提示核对',

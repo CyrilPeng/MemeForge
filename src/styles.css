@@ -421,45 +421,6 @@ select:focus-visible {
   margin-top: auto;
   padding-top: 30px;
 }
-.connection-card {
-  position: relative;
-  border-radius: 12px;
-  border: 1px solid #e4eadc;
-  background: #f6f8ef;
-  padding: 15px 12px;
-  margin: 0 2px 14px;
-  overflow: hidden;
-}
-.connection-card h3 {
-  font-size: 12px;
-  margin-top: 6px;
-  font-weight: 650;
-}
-.connection-card p {
-  font-size: 11px;
-  color: var(--muted);
-  line-height: 1.8;
-  margin: 6px 0 10px;
-}
-.connection-spark {
-  color: var(--primary);
-  display: inline-flex;
-  background: #e6eed9;
-  padding: 7px;
-  border-radius: 8px;
-}
-.connection-card > button {
-  font-size: 11px;
-  color: var(--primary);
-  display: flex;
-  gap: 9px;
-  align-items: center;
-  font-weight: 600;
-  padding: 3px 0;
-}
-.connection-card > button:hover {
-  text-decoration: underline;
-}
 .sidebar-settings {
   display: flex;
   align-items: center;
@@ -645,93 +606,6 @@ select:focus-visible {
 .creative-canvas {
   min-width: 0;
 }
-.inspiration-banner {
-  background: #edf2e4;
-  border: 1px solid #e4eada;
-  border-radius: 15px;
-  min-height: 144px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  position: relative;
-  overflow: hidden;
-  padding: 21px 26px;
-}
-.banner-overline {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: #667b51;
-  font-size: 10px;
-  margin-bottom: 8px;
-}
-.inspiration-banner h2 {
-  font-size: 22px;
-  line-height: 1.45;
-  letter-spacing: -0.4px;
-  font-weight: 650;
-  color: #344b36;
-}
-.inspiration-banner p {
-  font-size: 10px;
-  color: #66785c;
-  margin-top: 9px;
-}
-.banner-art {
-  position: absolute;
-  inset: 0 0 0 auto;
-  width: 43%;
-  max-width: 300px;
-}
-.banner-orbit {
-  position: absolute;
-  width: 230px;
-  height: 230px;
-  border: 1px solid #dbe4cd;
-  border-radius: 50%;
-  right: -7px;
-  top: 6px;
-}
-.banner-orbit:after {
-  content: '';
-  position: absolute;
-  inset: 18px;
-  border: 1px solid #dbe4cd;
-  border-radius: 50%;
-}
-.floating-sticker {
-  position: absolute;
-  display: grid;
-  place-items: center;
-  width: 105px;
-  height: 110px;
-  background: #fffdf6;
-  border: 3px solid #fffdf6;
-  border-radius: 13px;
-  box-shadow: 0 5px 10px #4764380d;
-}
-.floating-sticker.one {
-  right: 155px;
-  top: 45px;
-  transform: rotate(-12deg);
-  width: 82px;
-  height: 86px;
-  z-index: 2;
-}
-.floating-sticker.two {
-  right: 80px;
-  top: 13px;
-  transform: rotate(8deg);
-  z-index: 3;
-}
-.floating-sticker.three {
-  right: 3px;
-  top: 62px;
-  transform: rotate(-7deg);
-  z-index: 4;
-  width: 91px;
-  height: 95px;
-}
 .demo-art {
   display: block;
   width: 100%;
@@ -741,20 +615,6 @@ select:focus-visible {
   width: 100%;
   height: 100%;
   display: block;
-}
-.banner-star {
-  position: absolute;
-  color: #a38839;
-  font-size: 24px;
-}
-.star-one {
-  right: 33px;
-  top: 15px;
-}
-.star-two {
-  right: 247px;
-  top: 14px;
-  font-size: 17px;
 }
 .workflow-steps {
   display: flex;
@@ -3549,38 +3409,6 @@ select:focus-visible {
   .workflow-steps {
     gap: 1px;
   }
-  .banner-art {
-    transform: translateX(25px);
-  }
-  .floating-sticker.one {
-    right: 136px;
-    top: 56px;
-    width: 67px;
-    height: 72px;
-  }
-  .floating-sticker.two {
-    right: 69px;
-    top: 29px;
-    width: 82px;
-    height: 87px;
-  }
-  .floating-sticker.three {
-    width: 77px;
-    height: 80px;
-    right: 8px;
-    top: 71px;
-  }
-  .inspiration-banner {
-    padding: 20px;
-    min-height: 156px;
-  }
-  .inspiration-banner h2 {
-    font-size: 20px;
-  }
-  .star-two {
-    right: 205px;
-    top: 18px;
-  }
   .gallery-view-controls > span {
     display: none;
   }
@@ -3701,22 +3529,6 @@ select:focus-visible {
   .gallery-view-controls {
     margin-left: auto;
     gap: 5px;
-  }
-  .inspiration-banner h2 {
-    font-size: 19px;
-  }
-  .inspiration-banner p {
-    font-size: 9px;
-  }
-  .banner-art {
-    width: 40%;
-    transform: translateX(43px);
-  }
-  .floating-sticker.one {
-    display: none;
-  }
-  .star-two {
-    display: none;
   }
   .workflow-steps > button {
     flex-direction: column;
@@ -3884,15 +3696,6 @@ select:focus-visible {
     font-size: 11px;
     padding: 5px 7px;
   }
-  .inspiration-banner h2 {
-    font-size: 23px;
-  }
-  .banner-art {
-    transform: none;
-  }
-  .floating-sticker.one {
-    display: grid;
-  }
   .portrait-content {
     grid-template-columns: 1fr 1fr;
   }
@@ -4002,16 +3805,6 @@ select:focus-visible {
     margin-left: auto;
   }
   .pack-status {
-    font-size: 10px;
-  }
-  .inspiration-banner {
-    min-height: 155px;
-    padding: 19px;
-  }
-  .inspiration-banner h2 {
-    font-size: 22px;
-  }
-  .inspiration-banner p {
     font-size: 10px;
   }
   .workflow-steps > button {
@@ -4214,39 +4007,6 @@ select:focus-visible {
 @media (max-width: 460px) {
   .main-content {
     padding: 19px 14px;
-  }
-  .inspiration-banner h2 {
-    font-size: 20px;
-  }
-  .banner-art {
-    transform: translateX(34px);
-    width: 40%;
-  }
-  .floating-sticker.one {
-    display: none;
-  }
-  .floating-sticker.two {
-    right: 47px;
-    top: 26px;
-    width: 75px;
-    height: 83px;
-  }
-  .floating-sticker.three {
-    right: 2px;
-    top: 82px;
-    width: 66px;
-    height: 72px;
-  }
-  .star-two {
-    display: none;
-  }
-  .star-one {
-    right: 15px;
-    font-size: 19px;
-  }
-  .inspiration-banner {
-    padding: 18px;
-    min-height: 151px;
   }
   .workflow-steps > button {
     flex-direction: column;
@@ -4652,6 +4412,49 @@ select:focus-visible {
     max-width: 220px;
   }
 }
+@media (max-width: 720px) {
+  .workspace-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .workspace-actions > .button {
+    width: 100%;
+  }
+  .workspace-actions > .button:last-child {
+    grid-column: 1 / -1;
+    margin-left: 0;
+  }
+  .topbar-left {
+    min-width: 0;
+    flex: 1;
+  }
+  .topbar-left > span:first-child,
+  .topbar-left > svg {
+    display: none;
+  }
+  .topbar-left strong {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .topbar-right {
+    flex-shrink: 0;
+  }
+  .workflow-steps {
+    justify-content: flex-start;
+    overflow-x: auto;
+    padding-bottom: 14px;
+    scrollbar-width: thin;
+  }
+  .workflow-steps > button {
+    flex: 0 0 auto;
+    flex-direction: row;
+    white-space: nowrap;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;

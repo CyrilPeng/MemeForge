@@ -59,7 +59,7 @@ export async function suiteRepairs(fx) {
     const { a } = fx
     const original = structuredClone(a.stickers)
     const desktop = await fx.tab(a)
-    await desktop.click('.workspace-actions button', '整套创作')
+    await desktop.click('.workspace-actions button', '批量生成')
     await desktop.click('.suite-modes button', '仅质检')
     await desktop.wait(
       '自动返工默认关闭，本地质检免费',

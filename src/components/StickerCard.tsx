@@ -73,7 +73,7 @@ function StickerCard({
         ) : (
           <div className="sticker-empty">
             <ImagePlus aria-hidden="true" size={31} strokeWidth={1.2} />
-            <small>{generating ?? '等一个小表情'}</small>
+            <small>{generating ?? '待生成'}</small>
           </div>
         )}
         {qualityIssue ? (
