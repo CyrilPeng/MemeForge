@@ -589,19 +589,22 @@ export default function GenerationModal({
             `本次一并制作${attachedMaterials.map(({ label }) => label).join('、')}。`}
         </p>
       )}
-      {!storyboard && (
-        <label className="field">
-          附加要求<span className="optional">可选</span>
-          <textarea
-            rows={3}
-            value={draft.note}
-            disabled={busy || designing}
-            maxLength={2000}
-            onChange={(event) => setDraft({ ...draft, note: event.target.value })}
-            placeholder="比如：动作夸张一点，保留围巾，笑得更开心…"
-          />
-        </label>
-      )}
+      {!storyboard &&
+        (project.plan.textMode === 'text-only' ? (
+          <p className="field-note">纯文字表情按清单文案在本机排版；想改文字请回到需求清单。</p>
+        ) : (
+          <label className="field">
+            附加要求<span className="optional">可选</span>
+            <textarea
+              rows={3}
+              value={draft.note}
+              disabled={busy || designing}
+              maxLength={2000}
+              onChange={(event) => setDraft({ ...draft, note: event.target.value })}
+              placeholder="比如：动作夸张一点，保留围巾，笑得更开心…"
+            />
+          </label>
+        ))}
       {parameters.kind === 'stickers' && (
         <p className="field-note">
           {project.plan.textMode === 'text-only'

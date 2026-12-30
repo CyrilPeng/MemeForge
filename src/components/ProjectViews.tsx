@@ -73,6 +73,7 @@ export function PortraitPanel({
   onLock,
   onSaveCharacter,
   onEdit,
+  onSkip,
 }: {
   project: Project
   busy: boolean
@@ -81,6 +82,7 @@ export function PortraitPanel({
   onLock: (id: string, locked: boolean) => void
   onSaveCharacter: () => void
   onEdit: () => void
+  onSkip: () => void
 }) {
   const [previewId, setPreviewId] = useState<string>()
   useEffect(
@@ -92,6 +94,25 @@ export function PortraitPanel({
       asset.id === (previewId || project.candidatePortraitId || project.selectedPortraitId),
   )
   const adopted = Boolean(project.characterLocked && portrait?.id === project.selectedPortraitId)
+  if (project.plan.textMode === 'text-only') {
+    return (
+      <section className="portrait-panel">
+        <div className="section-heading">
+          <div>
+            <h2>角色定妆</h2>
+            <p>纯文字表情在本机排版，不需要角色定妆。</p>
+          </div>
+        </div>
+        <p className="field-note">文字内容在需求清单里填写，生成时使用本机字体排版。</p>
+        <div className="button-row">
+          <button className="button primary" disabled={busy} onClick={onSkip}>
+            <ArrowRight aria-hidden="true" size={16} />
+            去生成文字表情
+          </button>
+        </div>
+      </section>
+    )
+  }
   return (
     <section className="portrait-panel">
       <div className="section-heading">

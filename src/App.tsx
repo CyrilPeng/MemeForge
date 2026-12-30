@@ -928,7 +928,7 @@ export default function App() {
   const stepComplete = project
     ? [
         Boolean(project.plan.character),
-        project.characterLocked,
+        project.plan.textMode === 'text-only' || project.characterLocked,
         completed === project.plan.count,
         gifCount > 0,
         project.wechatMode
@@ -1248,7 +1248,11 @@ export default function App() {
                   </div>
                   <p>
                     静态 {completed}/{project.plan.count} · GIF {gifCount}/{project.plan.count} ·{' '}
-                    {project.characterLocked ? '角色已定妆' : '等待定妆'}
+                    {project.plan.textMode === 'text-only'
+                      ? '纯文字表情'
+                      : project.characterLocked
+                        ? '角色已定妆'
+                        : '等待定妆'}
                   </p>
                 </div>
                 <div className="workspace-actions">
@@ -1432,6 +1436,7 @@ export default function App() {
                       onLock={(id, locked) => void lockCharacter(id, locked)}
                       onSaveCharacter={() => setCharacters('save')}
                       onEdit={() => changeStep('idea')}
+                      onSkip={() => changeStep('stickers')}
                     />
                   ) : step === 'materials' ? (
                     <MaterialsPanel

@@ -348,22 +348,31 @@ export default function StickerDetail({
           }}
         />
       )}
-      <div className="detail-prompt">
-        <span>动作与道具</span>
-        <p>{plan.prompt}</p>
-      </div>
-      <label className="field">
-        这次想怎么改？<span className="optional">可选</span>
-        <textarea
-          rows={2}
-          maxLength={2000}
-          value={note}
-          disabled={requestingRepair}
-          onChange={(event) => setNote(event.target.value)}
-          placeholder="更开心一点，双手举高，去掉电脑…"
-        />
-      </label>
-      {asset && (
+      {project.plan.textMode !== 'text-only' && (
+        <>
+          <div className="detail-prompt">
+            <span>动作与道具</span>
+            <p>{plan.prompt}</p>
+          </div>
+          <label className="field">
+            这次想怎么改？<span className="optional">可选</span>
+            <textarea
+              rows={2}
+              maxLength={2000}
+              value={note}
+              disabled={requestingRepair}
+              onChange={(event) => setNote(event.target.value)}
+              placeholder="更开心一点，双手举高，去掉电脑…"
+            />
+          </label>
+        </>
+      )}
+      {project.plan.textMode === 'text-only' && (
+        <p className="field-note">
+          纯文字表情在本机排版。想改文字，请到需求清单修改这一张的文案后重新生成。
+        </p>
+      )}
+      {asset && project.plan.textMode !== 'text-only' && (
         <DirectRepair
           key={'direct-repair-' + asset.id}
           project={project}
