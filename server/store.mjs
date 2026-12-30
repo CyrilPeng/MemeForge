@@ -121,9 +121,15 @@ export class Store {
     this.settings = settingsSchema.parse(
       await this.readJson('settings.json', initialSettings(this.env)),
     )
-    const ids = await this.readJson('index.json', null)
-    if (Array.isArray(ids)) await this.recoverPurges(new Set(ids))
-    for (const id of ids ?? []) {
+    const listed = await this.readJson('index.json', null).catch(() => null)
+    const indexed = Array.isArray(listed)
+      ? listed.filter((id) => typeof id === 'string' && /^[a-z0-9-]{1,80}$/i.test(id))
+      : null
+    // Without a readable index the staged deletions stay untouched for manual recovery.
+    if (indexed) await this.recoverPurges(new Set(indexed))
+    // A work saved before the index was updated is still a work; never hide it.
+    const ids = [...new Set([...(indexed ?? []), ...(await this.projectDirectories())])]
+    for (const id of ids) {
       this.assertId(id)
       try {
         const project = await this.readJson(`projects/${id}/project.json`, null)
@@ -172,6 +178,7 @@ export class Store {
         this.unavailable.add(id)
       }
     }
+    if (!indexed) await this.writeJson('index.json', [...this.projects.keys(), ...this.unavailable])
     await this.saveSettings(this.settings)
     return this
   }
@@ -681,7 +688,35 @@ export class Store {
 
   async readAsset(projectId, asset) {
     if (!asset || !/^[a-z0-9_.-]{1,180}$/i.test(asset.filename)) throw new Error('素材不存在')
-    return fs.readFile(path.join(this.projectDirectory(projectId), 'assets', asset.filename))
+    try {
+      return await fs.readFile(
+        path.join(this.projectDirectory(projectId), 'assets', asset.filename),
+      )
+    } catch (error) {
+      // Keep the code for callers that recover from a missing file, but never the local path.
+      throw Object.assign(new Error('素材不存在或无法读取。'), { code: error.code })
+    }
+  }
+
+  // Only folders that already hold a manifest count; an interrupted download or
+  // import leaves assets behind without a work to show.
+  async projectDirectories() {
+    const root = path.join(this.directory, 'projects')
+    const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => [])
+    const names = entries
+      .filter((entry) => entry.isDirectory() && /^[a-z0-9-]{1,80}$/i.test(entry.name))
+      .map((entry) => entry.name)
+    const present = await Promise.all(
+      names.map(async (name) =>
+        (await fs.access(path.join(root, name, 'project.json')).then(
+          () => true,
+          () => false,
+        ))
+          ? name
+          : null,
+      ),
+    )
+    return present.filter(Boolean)
   }
 
   activePortrait(project) {

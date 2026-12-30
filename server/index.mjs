@@ -233,8 +233,13 @@ export async function createApp({
     if (response.headersSent) return
     response.setHeader('Cache-Control', 'no-store')
     const status = error instanceof z.ZodError ? 400 : error.status || 500
+    // File system and other system errors may carry local paths; keep them in the log only.
+    const internal = !(error instanceof z.ZodError) && !error.status && Boolean(error.code)
+    if (internal) console.error(error)
     response.status(status).json({
-      error: safeProviderError(new Error(validationMessage(error)), store.settings),
+      error: internal
+        ? '本地数据文件暂时不可用，请稍后重试。'
+        : safeProviderError(new Error(validationMessage(error)), store.settings),
       ...(error.code === 'project_busy' && { code: 'project_busy' }),
     })
   })
