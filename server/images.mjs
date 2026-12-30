@@ -6,6 +6,8 @@ import { escapeXml } from '../shared/sticker-illustration.mjs'
 const { GIFEncoder, quantize, applyPalette } = gifenc
 const TRANSPARENT = { r: 0, g: 0, b: 0, alpha: 0 }
 const SHARP_OPTIONS = { limitInputPixels: 30_000_000, failOn: 'error' }
+// The documented GIF contract is 2–60 frames; decoding more would block the event loop.
+const MAX_GIF_FRAMES = 60
 
 export async function removeEdgeBackground(buffer) {
   const { data, info } = await sharp(buffer, SHARP_OPTIONS)
@@ -746,6 +748,8 @@ export async function checkImage(buffer, width, height, { gif = false } = {}) {
   }
   if (!visible) throw new Error('素材为空白图。')
   if (gif && (metadata.pages || 1) < 2) throw new Error('动图至少需要 2 帧。')
+  if (gif && (metadata.pages || 1) > MAX_GIF_FRAMES)
+    throw new Error(`动图最多支持 ${MAX_GIF_FRAMES} 帧。`)
   return {
     width,
     height,
@@ -763,6 +767,8 @@ async function openStickerGif(buffer) {
   const { format, pages, width, pageHeight } = metadata
   if (format !== 'gif' || !pages || width !== 240 || pageHeight !== 240)
     throw Object.assign(new Error('需要 240×240 的 GIF 动图。'), { status: 400 })
+  if (pages > MAX_GIF_FRAMES)
+    throw Object.assign(new Error(`动图最多支持 ${MAX_GIF_FRAMES} 帧。`), { status: 400 })
   return { gif, metadata }
 }
 

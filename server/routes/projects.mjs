@@ -69,6 +69,20 @@ async function materialImageIssue(store, project, spec, wechat) {
     return spec.name + '的透明背景不符合微信要求。'
 }
 
+// Decoding a whole archive holds hundreds of megabytes; a second concurrent
+// import or backup would be enough to exhaust a small container.
+let heavyOperations = 0
+async function guardHeavy(operation) {
+  if (heavyOperations >= 1)
+    throw Object.assign(new Error('正在处理另一份备份或导入，请稍后重试。'), { status: 503 })
+  heavyOperations++
+  try {
+    return await operation()
+  } finally {
+    heavyOperations--
+  }
+}
+
 export function registerProjects(app, context) {
   const {
     store,
@@ -152,18 +166,22 @@ export function registerProjects(app, context) {
     express.raw({ type: 'application/zip', limit: PROJECT_BACKUP_LIMIT }),
     async (request, response) => {
       const signal = abortOnClose(response)
-      const entries = await readProjectArchive(request.body)
-      const restore = entries.has(PROJECT_BACKUP_MANIFEST)
-        ? importProjectBackup
-        : importStickerArchive
-      const project = await restore(store, entries, signal)
+      const project = await guardHeavy(async () => {
+        const entries = await readProjectArchive(request.body)
+        const restore = entries.has(PROJECT_BACKUP_MANIFEST)
+          ? importProjectBackup
+          : importStickerArchive
+        return restore(store, entries, signal)
+      })
       response.status(201).json(project)
     },
   )
   app.get('/api/projects/:id/backup', async (request, response) => {
     const project = store.getProject(request.params.id)
     await editProject(project, async () => {
-      const buffer = await createProjectBackup(store, project, abortOnClose(response))
+      const buffer = await guardHeavy(() =>
+        createProjectBackup(store, project, abortOnClose(response)),
+      )
       response.attachment(project.plan.name + '.memeforge.zip').send(buffer)
     })
   })

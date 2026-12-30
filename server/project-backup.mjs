@@ -253,13 +253,19 @@ export async function validateProjectAsset(bytes, file) {
   await inspectProjectImage(bytes, file.filename)
 }
 
+// A project only ever holds references, 768px portraits, 240px stickers and
+// material-sized images, so anything larger than 4096×4096 or 60 frames is not ours.
+const MAX_BACKUP_PIXELS = 4096 * 4096
+const MAX_BACKUP_FRAMES = 60
+
 async function inspectProjectImage(bytes, filename) {
   try {
     const image = sharp(bytes, { animated: true, limitInputPixels: 30_000_000, failOn: 'warning' })
     const metadata = await image.metadata()
     if (
       metadata.format !== filename.split('.').at(-1) ||
-      metadata.width * metadata.height > 30_000_000
+      metadata.width * metadata.height > MAX_BACKUP_PIXELS ||
+      (metadata.pages || 1) > MAX_BACKUP_FRAMES
     )
       throw new Error('图片格式或尺寸错误')
     // Reading only the header accepts truncated PNGs and incomplete later GIF frames.
