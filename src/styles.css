@@ -3176,10 +3176,45 @@ select:focus-visible {
   height: 200px;
   object-fit: contain;
 }
-.project-cover > .demo-art {
-  width: 180px;
-  height: 180px;
-  opacity: 0.7;
+.project-cover.previews-2,
+.project-cover.previews-3,
+.project-cover.previews-4 {
+  grid-template-columns: repeat(2, 1fr);
+  grid-auto-rows: 1fr;
+  gap: 8px;
+  padding: 14px;
+  box-sizing: border-box;
+}
+.project-cover.previews-2 > img,
+.project-cover.previews-3 > img,
+.project-cover.previews-4 > img {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: contain;
+}
+.project-cover.empty {
+  grid-auto-flow: row;
+  align-content: center;
+  gap: 10px;
+  color: var(--muted);
+}
+.cover-monogram {
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: var(--primary-light);
+  color: var(--primary);
+  font-size: 28px;
+  font-weight: 700;
+}
+.project-cover.empty small {
+  font-size: 12px;
+}
+.trashed-project-card .project-cover {
+  height: 150px;
 }
 .sample-label {
   position: absolute;

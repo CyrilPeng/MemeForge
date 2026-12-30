@@ -1095,8 +1095,8 @@ export default function App() {
               onClick={() => void selectProject(item.id)}
             >
               <span className="recent-thumbnail">
-                {item.portrait ? (
-                  <img src={item.portrait} alt="" />
+                {item.previews?.[0] || item.portrait ? (
+                  <img src={item.previews?.[0] || item.portrait || ''} alt="" />
                 ) : (
                   <ImagePlus aria-hidden="true" size={18} />
                 )}

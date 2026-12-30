@@ -86,6 +86,17 @@ export function registerProjects(app, context) {
     abortOnClose,
     sendGifReview,
   } = context
+  // Real artwork, never a stand-in: the list must show what each work actually contains.
+  function projectPreviews(project) {
+    const previews = []
+    for (const item of project.plan.stickers) {
+      const state = project.stickers[item.id]
+      const asset = state?.thumbnail?.asset ?? state?.png
+      if (asset) previews.push(asset.url)
+      if (previews.length === 4) break
+    }
+    return previews
+  }
   function projectSummaries({ trash = false } = {}) {
     return store.listProjects({ trash }).map((project) => ({
       id: project.id,
@@ -94,6 +105,11 @@ export function registerProjects(app, context) {
       completed: project.plan.stickers.filter(
         (item) => project.stickers[item.id]?.png && !project.stickers[item.id].stale,
       ).length,
+      gifs: project.plan.stickers.filter(
+        (item) => project.stickers[item.id]?.gif && !project.stickers[item.id].gifStale,
+      ).length,
+      textMode: project.plan.textMode,
+      previews: projectPreviews(project),
       portrait: trash ? null : store.activePortrait(project)?.url || null,
       isDemo: project.isDemo,
       updatedAt: project.updatedAt,

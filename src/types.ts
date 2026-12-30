@@ -232,6 +232,9 @@ export type ProjectSummary = {
   name: string
   count: number
   completed: number
+  gifs: number
+  textMode: Plan['textMode']
+  previews: string[]
   portrait: string | null
   isDemo: boolean
   updatedAt: string

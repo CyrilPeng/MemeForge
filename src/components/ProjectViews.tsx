@@ -28,10 +28,42 @@ import {
   UnlockKeyhole,
   Zap,
 } from 'lucide-react'
-import Artwork from './Artwork'
 import MaterialHistory from './MaterialHistory'
 import { formatTime, jobName, JOB_STATES, retryJobParameters } from '../constants'
 import type { Job, JobParameters, MaterialSpec, Project, ProjectSummary } from '../types'
+
+// A cover always shows this work's own artwork, or says plainly that there is none yet.
+function ProjectCover({ project }: { project: ProjectSummary }) {
+  const previews = project.previews ?? []
+  const label = project.isDemo ? <span className="sample-label">演示作品</span> : null
+  if (previews.length) {
+    return (
+      <div className={`project-cover previews-${previews.length}`}>
+        {previews.map((url) => (
+          <img key={url} src={url} alt="" loading="lazy" width={120} height={120} />
+        ))}
+        {label}
+      </div>
+    )
+  }
+  if (project.portrait) {
+    return (
+      <div className="project-cover">
+        <img src={project.portrait} alt="" width={240} height={240} />
+        {label}
+      </div>
+    )
+  }
+  return (
+    <div className="project-cover empty">
+      <span className="cover-monogram" aria-hidden="true">
+        {[...project.name][0] ?? '?'}
+      </span>
+      <small>{project.textMode === 'text-only' ? '尚未生成文字表情' : '尚未生成内容'}</small>
+      {label}
+    </div>
+  )
+}
 
 export function PortraitPanel({
   project,
@@ -681,34 +713,37 @@ export function LibraryView({
             className={`project-card ${showTrash ? 'trashed-project-card' : 'managed-project-card'}`}
           >
             {showTrash ? (
-              <div className="trash-card-content">
-                <h3>{project.name}</h3>
-                {project.trashedAt && <p>移入时间 · {formatTime(project.trashedAt)}</p>}
-                <ProjectSyncStatus status={project.sync} />
-                <div className="button-row">
-                  <button
-                    className="button small secondary"
-                    disabled={busy}
-                    onClick={() => onWebdav(project.id)}
-                  >
-                    同步
-                  </button>
-                  <button
-                    className="button small secondary"
-                    disabled={busy}
-                    onClick={() => onManage(project, 'restore')}
-                  >
-                    恢复
-                  </button>
-                  <button
-                    className="button small secondary danger-text"
-                    disabled={busy}
-                    onClick={() => onManage(project, 'purge')}
-                  >
-                    永久删除
-                  </button>
+              <>
+                <ProjectCover project={project} />
+                <div className="trash-card-content">
+                  <h3>{project.name}</h3>
+                  {project.trashedAt && <p>移入时间 · {formatTime(project.trashedAt)}</p>}
+                  <ProjectSyncStatus status={project.sync} />
+                  <div className="button-row">
+                    <button
+                      className="button small secondary"
+                      disabled={busy}
+                      onClick={() => onWebdav(project.id)}
+                    >
+                      同步
+                    </button>
+                    <button
+                      className="button small secondary"
+                      disabled={busy}
+                      onClick={() => onManage(project, 'restore')}
+                    >
+                      恢复
+                    </button>
+                    <button
+                      className="button small secondary danger-text"
+                      disabled={busy}
+                      onClick={() => onManage(project, 'purge')}
+                    >
+                      永久删除
+                    </button>
+                  </div>
                 </div>
-              </div>
+              </>
             ) : (
               <>
                 <button
@@ -716,18 +751,13 @@ export function LibraryView({
                   onClick={() => onSelect(project.id)}
                   disabled={busy}
                 >
-                  <div className="project-cover">
-                    {project.portrait ? (
-                      <img src={project.portrait} alt="" width={240} height={240} />
-                    ) : (
-                      <Artwork index={4} />
-                    )}
-                    {project.isDemo && <span className="sample-label">演示作品</span>}
-                  </div>
+                  <ProjectCover project={project} />
                   <div className="project-card-info">
                     <h3>{project.name}</h3>
                     <p>
-                      {project.completed}/{project.count} 张表情 · {formatTime(project.updatedAt)}
+                      {project.textMode === 'text-only' ? '纯文字 · ' : ''}静态 {project.completed}/
+                      {project.count} · GIF {project.gifs}/{project.count} ·{' '}
+                      {formatTime(project.updatedAt)}
                     </p>
                     <ProjectSyncStatus status={project.sync} />
                     <span>

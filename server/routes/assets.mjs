@@ -17,7 +17,7 @@ export function registerAssets(app, context) {
     sendGifReview,
   } = context
   app.get('/api/assets/:projectId/:filename/artwork', async (request, response) => {
-    const project = store.getProject(request.params.projectId)
+    const project = store.getProject(request.params.projectId, { includeTrash: true })
     const { bytes, format } = await prepareArtworkPreview(
       project,
       request.params.filename,
@@ -26,14 +26,14 @@ export function registerAssets(app, context) {
     response.type(`image/${format}`).send(bytes)
   })
   app.get('/api/assets/:projectId/:filename/artwork/frames', async (request, response) => {
-    const project = store.getProject(request.params.projectId)
+    const project = store.getProject(request.params.projectId, { includeTrash: true })
     if (!/\.gif$/i.test(request.params.filename))
       return response.status(400).json({ error: 'GIF 文件名无效。' })
     const { bytes } = await prepareArtworkPreview(project, request.params.filename, response)
     await sendGifReview(request, response, bytes)
   })
   app.get('/api/assets/:projectId/:filename/frames', async (request, response) => {
-    const project = store.getProject(request.params.projectId)
+    const project = store.getProject(request.params.projectId, { includeTrash: true })
     const filename = request.params.filename
     if (!/^[a-z0-9][a-z0-9_.-]{0,175}\.gif$/i.test(filename))
       return response.status(400).json({ error: 'GIF 文件名无效。' })
@@ -41,7 +41,7 @@ export function registerAssets(app, context) {
     await sendGifReview(request, response, bytes)
   })
   app.get('/api/assets/:projectId/:filename', (request, response, next) => {
-    store.getProject(request.params.projectId)
+    store.getProject(request.params.projectId, { includeTrash: true })
     const filename = request.params.filename
     if (!/^[a-z0-9][a-z0-9_.-]{0,179}$/i.test(filename))
       return response.status(400).json({ error: '素材文件名无效' })
