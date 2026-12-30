@@ -50,7 +50,7 @@ export default function Modal({
             <X aria-hidden="true" size={20} />
           </button>
         </header>
-        {children}
+        {children && <div className="modal-body">{children}</div>}
       </div>
     </dialog>
   )
