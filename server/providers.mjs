@@ -1,5 +1,6 @@
 import { fetch as httpFetch, ProxyAgent, FormData } from 'undici'
 import { isLoopbackUrl, sameServiceOrigin } from '../shared/loopback.mjs'
+import { assertPublicImageUrl, providerAllowsPrivateTargets } from './outbound.mjs'
 import { PLANNER_INSTRUCTIONS, parsePlannerOutput } from './planner.mjs'
 import { animationSchema } from './schemas.mjs'
 
@@ -496,24 +497,44 @@ export function extractImageSource(result) {
   )
 }
 
-async function imageBytes(source, settings, signal) {
-  let bytes
-  if (source.dataUrl || source.base64)
-    bytes = Buffer.from(
-      source.base64 || source.dataUrl.slice(source.dataUrl.indexOf(',') + 1),
-      'base64',
-    )
-  else {
-    const url = new URL(source.url)
-    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('生成图片的地址无效')
+// A provider response decides where the server connects next, so every hop is
+// checked: public addresses, or private ones only when the operator's own
+// provider lives on this machine or network.
+async function downloadImage(url, settings, signal) {
+  const origins = [settings.image.baseUrl, settings.gif.endpoint]
+    .map((value) => URL.parse(value)?.origin)
+    .filter(Boolean)
+  const allowPrivate = await providerAllowsPrivateTargets(settings)
+  let target = url
+  for (let hop = 0; hop < 4; hop++) {
+    const parsed = new URL(target)
+    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('生成图片的地址无效')
+    if (!origins.includes(parsed.origin) && !allowPrivate) await assertPublicImageUrl(target)
     // 下载签名图片时不携带模型的 Authorization，避免把密钥交给图片存储服务。
-    const response = await httpFetch(url, {
-      ...networkOptions(url, settings, signal),
-      redirect: 'follow',
+    const response = await httpFetch(target, {
+      ...networkOptions(target, settings, signal),
+      redirect: 'manual',
     })
-    if (!response.ok) throw new Error(`图片下载失败：HTTP ${response.status}`)
-    bytes = await boundedBody(response, MAX_IMAGE_BYTES)
+    const location =
+      response.status >= 300 && response.status < 400 ? response.headers.get('location') : null
+    if (!location) {
+      if (!response.ok) throw new Error(`图片下载失败：HTTP ${response.status}`)
+      return boundedBody(response, MAX_IMAGE_BYTES)
+    }
+    if (response.body) await response.body.cancel().catch(() => {})
+    target = new URL(location, target).toString()
   }
+  throw new Error('图片下载重定向次数过多。')
+}
+
+async function imageBytes(source, settings, signal) {
+  const bytes =
+    source.dataUrl || source.base64
+      ? Buffer.from(
+          source.base64 || source.dataUrl.slice(source.dataUrl.indexOf(',') + 1),
+          'base64',
+        )
+      : await downloadImage(source.url, settings, signal)
   if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) throw new Error('生成图片为空或超过 25 MB')
   return bytes
 }
