@@ -336,6 +336,12 @@ export default function App() {
     }
   }, [project?.id, step])
 
+  // Read the current view inside the poll instead of restarting it on every step or dialog change.
+  const viewRef = useRef({ view, step, overlayOpen })
+  useEffect(() => {
+    viewRef.current = { view, step, overlayOpen }
+  }, [view, step, overlayOpen])
+
   useEffect(() => {
     if (service !== 'online' || !project || (!activeJob && !project.chatting)) return
     const id = project.id
@@ -368,13 +374,14 @@ export default function App() {
             const finished = loaded.jobs.find((job) => job.id === activeJob?.id)
             if (finished?.id === gifPreviewJob.current) {
               gifPreviewJob.current = ''
+              const { view, step, overlayOpen } = viewRef.current
               if (
                 finished.status === 'completed' &&
                 view === 'studio' &&
                 step === 'gif' &&
                 !overlayOpen
               )
-                setDetail(finished.items[0].id)
+                setDetail(finished.items[0]?.id ?? null)
             }
             if (finished)
               notify(
@@ -387,8 +394,15 @@ export default function App() {
               )
           }
         })
-        .catch(() => {
-          if (!controller.signal.aborted) checkService()
+        .catch((failure) => {
+          if (controller.signal.aborted) return
+          // A failed request means the service is unreachable; anything else is a bug in
+          // this callback and must not disappear into a health check.
+          if (failure instanceof ApiError || failure instanceof TypeError) checkService()
+          else {
+            console.error(failure)
+            notify('读取任务进度时出错，请刷新页面后重试。', true)
+          }
         })
         .finally(() => {
           polling = false
@@ -399,18 +413,7 @@ export default function App() {
       controller.abort()
       window.clearInterval(timer)
     }
-  }, [
-    project?.id,
-    activeJob?.id,
-    project?.chatting,
-    refreshList,
-    notify,
-    view,
-    step,
-    overlayOpen,
-    service,
-    checkService,
-  ])
+  }, [project?.id, activeJob?.id, project?.chatting, refreshList, notify, service, checkService])
 
   const acceptProject = useCallback((loaded: Project) => {
     if (selectedRef.current === loaded.id)

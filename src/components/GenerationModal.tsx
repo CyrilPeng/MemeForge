@@ -130,7 +130,17 @@ export default function GenerationModal({
     const action = single && draft.action?.trim() ? draft.action : ''
     return { ...draft, action, autoPlan: Boolean(action && draft.autoPlan) }
   }
-  const { estimate, estimating, notice, setNotice, error, setError, acceptQuote } = useJobEstimate(
+  const {
+    estimate,
+    estimating,
+    notice,
+    setNotice,
+    error,
+    quoteError,
+    retry,
+    setError,
+    acceptQuote,
+  } = useJobEstimate(
     project,
     onProjectChange,
     route,
@@ -674,6 +684,14 @@ export default function GenerationModal({
       {error && (
         <p className="error-box" role="alert">
           {error}
+          {quoteError && (
+            <>
+              {' '}
+              <button className="text-button" onClick={retry}>
+                重试
+              </button>
+            </>
+          )}
         </p>
       )}
       <footer className="modal-footer">

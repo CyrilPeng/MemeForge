@@ -21,11 +21,8 @@ export default function ResumeModal({
   onClose: () => void
 }) {
   const route = `/projects/${project.id}/jobs/${job.id}/resume`
-  const { estimate, estimating, error, setError, notice, acceptQuote } = useJobEstimate(
-    project,
-    onProjectChange,
-    route,
-  )
+  const { estimate, estimating, error, quoteError, retry, setError, notice, acceptQuote } =
+    useJobEstimate(project, onProjectChange, route)
   const [previous, setPrevious] = useState<Estimate>()
   const [busy, setBusy] = useState(false)
 
@@ -109,6 +106,14 @@ export default function ResumeModal({
       {error && (
         <p className="error-box" role="alert">
           {error}
+          {quoteError && (
+            <>
+              {' '}
+              <button className="text-button" onClick={retry}>
+                重试
+              </button>
+            </>
+          )}
         </p>
       )}
       <footer className="modal-footer">

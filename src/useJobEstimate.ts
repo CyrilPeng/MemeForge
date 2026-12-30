@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { api, ApiError } from './api'
 import type { Estimate, Project } from './types'
 
+const ESTIMATE_TIMEOUT = 15000
+
 export function estimateRequest(
   route: string,
   revision: number,
@@ -12,7 +14,7 @@ export function estimateRequest(
     method: 'POST',
     headers: { 'If-Match': '"' + revision + '"' },
     body,
-    signal,
+    signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(ESTIMATE_TIMEOUT)]),
   })
 }
 
@@ -33,8 +35,13 @@ export function useJobEstimate(
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [quoteError, setQuoteError] = useState('')
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   const input = buildInput?.(quote?.estimate)
-  const estimating = quote?.revision !== revision || quote.input !== input
+  const estimating = !failed && (quote?.revision !== revision || quote.input !== input)
+  useEffect(() => {
+    setFailed(false)
+  }, [revision, input])
   useEffect(() => {
     // Saving a storyboard re-quotes immediately with the saved revision. Wait
     // for that response instead of issuing a competing debounced estimate.
@@ -54,8 +61,13 @@ export function useJobEstimate(
             setNotice('已刷新作品，请核对最新素材和估算后再确认。')
             onChange(latest)
           } else {
-            setQuote({ revision, input })
-            setQuoteError((failure as Error).message)
+            // Stop quoting until the user retries or changes an input.
+            setFailed(true)
+            setQuoteError(
+              (failure as Error).name === 'TimeoutError'
+                ? '计算估算超时，请重试。'
+                : (failure as Error).message,
+            )
           }
         }
       },
@@ -65,14 +77,19 @@ export function useJobEstimate(
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [route, revision, input, estimating, onChange, paused])
+  }, [route, revision, input, estimating, onChange, paused, attempt])
   return {
     estimate: quote?.estimate,
     estimating,
     notice,
     setNotice,
     error: quoteError || error,
+    quoteError,
     setError,
+    retry: () => {
+      setFailed(false)
+      setAttempt((value) => value + 1)
+    },
     acceptQuote: (estimate: Estimate, current: Project) =>
       setQuote({ revision: current.revision, input, estimate }),
   }
