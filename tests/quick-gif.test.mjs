@@ -5,7 +5,15 @@ import { setTimeout as wait } from 'node:timers/promises'
 import sharp from 'sharp'
 import { createApp } from '../server/index.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
-import { fixture, listen, json, readBody } from './helpers.mjs'
+import {
+  fixture,
+  listen,
+  json,
+  quotedQuickGif,
+  quotedQuickGifPreview,
+  quotedQuickGifRetry,
+  readBody,
+} from './helpers.mjs'
 
 async function waitForJob(request, status) {
   for (let attempt = 0; attempt < 200; attempt++) {
@@ -40,12 +48,7 @@ test('单张动图按已核对的设置启动和重试，保留旧版无版本�
   assert.equal(await request('/quick-gif/jobs/latest'), null)
   assert.deepEqual(models, [])
 
-  const job = await request(
-    '/quick-gif/jobs',
-    'POST',
-    { ...input, settingsVersion: current.version },
-    202,
-  )
+  const job = await quotedQuickGif(request, { ...input, settingsVersion: current.version })
   const failed = await waitForJob(request, 'failed')
   assert.deepEqual(failed.retryEstimate, { imageCalls: 1, planningCalls: 0 })
   const repriced = await request('/settings', 'PUT', { pricing: { image: 0.3 } })
@@ -53,10 +56,10 @@ test('单张动图按已核对的设置启动和重试，保留旧版无版本�
   await request(retry, 'POST', { settingsVersion: current.version }, 409)
   assert.deepEqual(await request('/quick-gif/jobs/latest'), failed)
   assert.deepEqual(models, ['second'])
-  await request(retry, 'POST', { settingsVersion: repriced.version }, 202)
+  await quotedQuickGifRetry(request, job.id, { settingsVersion: repriced.version })
   assert.equal((await waitForJob(request, 'completed')).id, job.id)
 
-  const legacy = await request('/quick-gif', 'POST', input, 200, { Accept: 'application/json' })
+  const legacy = await quotedQuickGifPreview(request, input, { Accept: 'application/json' })
   assert.match(legacy.preview, /^data:image\/gif;base64,/)
   assert.deepEqual(models, ['second', 'second', 'second'])
 })
@@ -116,7 +119,7 @@ test('单张动图底图检查点跨服务重启保留，重试直接绘制分�
   await request('/settings', 'PUT', { image: { baseUrl: gateway } })
   const input = { prompt: '抬爪再放下的柴犬', gifMode: 'storyboard', frames: 8 }
   assert.equal(await request('/quick-gif/jobs/latest'), null)
-  const started = await request('/quick-gif/jobs', 'POST', input, 202)
+  const started = await quotedQuickGif(request, input)
   try {
     const reachedEdit = await Promise.race([firstEdit, wait(6000, false, { ref: false })])
     assert.notEqual(reachedEdit, false, '底图生成未进入分镜阶段')
@@ -146,7 +149,13 @@ test('单张动图底图检查点跨服务重启保留，重试直接绘制分�
     return response.json()
   }
   assert.equal((await restarted('/quick-gif/jobs/latest')).id, started.id)
-  await restarted('/quick-gif/jobs/' + started.id + '/retry', 'POST', 202)
+  const requote = await restarted('/quick-gif/jobs/' + started.id + '/retry/estimate', 'POST')
+  const retried = await fetch(restartedBase + '/api/quick-gif/jobs/' + started.id + '/retry', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ estimateId: requote.estimateId }),
+  })
+  assert.equal(retried.status, 202)
   const completed = await waitForJob(restarted, 'completed')
   assert.deepEqual([generations, edits], [1, 2])
   const gif = Buffer.from(await (await fetch(restartedBase + completed.resultUrl)).arrayBuffer())
@@ -200,12 +209,7 @@ test('新任务失败或取消、窗口重开和进程重启均可取回上次 G
     json(res, { error: 'cancelled' }, 503)
   })
   await request('/settings', 'PUT', { image: { baseUrl: mock } })
-  const running = await request(
-    '/quick-gif/jobs',
-    'POST',
-    { ...options, gifMode: 'ai', frames: 16 },
-    202,
-  )
+  const running = await quotedQuickGif(request, { ...options, gifMode: 'ai', frames: 16 })
   try {
     await request('/quick-gif/jobs/' + running.id + '/cancel', 'POST')
     const cancelled = await waitForJob(request, 'cancelled')
@@ -240,17 +244,12 @@ test('独立逐帧末帧失败：重试显示原任务的十六次请求，并�
     else json(res, { data: [{ b64_json: poses[(edits - 1) % poses.length].toString('base64') }] })
   })
   await request('/settings', 'PUT', { image: { baseUrl: gateway, supportsEdits: true } })
-  const started = await request(
-    '/quick-gif/jobs',
-    'POST',
-    {
-      gifMode: 'ai',
-      frames: 16,
-      prompt: '抬起左爪',
-      dataUrl: 'data:image/png;base64,' + png.toString('base64'),
-    },
-    202,
-  )
+  const started = await quotedQuickGif(request, {
+    gifMode: 'ai',
+    frames: 16,
+    prompt: '抬起左爪',
+    dataUrl: 'data:image/png;base64,' + png.toString('base64'),
+  })
   const failed = await waitForJob(request, 'failed')
   assert.equal(edits, 16)
   assert.match(failed.error, /最后一帧测试故障/)
@@ -258,7 +257,7 @@ test('独立逐帧末帧失败：重试显示原任务的十六次请求，并�
     [failed.gifMode, failed.frames, failed.retryEstimate],
     ['ai', 16, { imageCalls: 16, planningCalls: 0 }],
   )
-  await request('/quick-gif/jobs/' + started.id + '/retry', 'POST', {}, 202)
+  await quotedQuickGifRetry(request, started.id)
   const recovered = await waitForJob(request, 'completed')
   assert.equal(recovered.id, started.id)
   assert.equal(edits - 16, failed.retryEstimate.imageCalls)

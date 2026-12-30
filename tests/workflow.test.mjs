@@ -282,16 +282,14 @@ test('只配生图可从一句动作生成默认 8 帧，16 帧保持同样的�
   assert.ok(project.plan.stickers[0].animation.action.includes(parameters.action))
   const first = await sharp(await store.readAsset(project.id, gif), { animated: true }).metadata()
   assert.equal(first.pages, 8)
-  const quick = await request(
-    '/quick-gif',
-    'POST',
+  const quick = await quotedQuickGifPreview(
+    request,
     {
       gifMode: 'storyboard',
       frames: 16,
       prompt: parameters.action,
       dataUrl: dataUrl(await store.readAsset(project.id, project.stickers['01'].png)),
     },
-    200,
     { Accept: 'application/json' },
   )
   assert.ok(quick.animation.action.includes(parameters.action))
@@ -303,11 +301,9 @@ test('只配生图可从一句动作生成默认 8 帧，16 帧保持同样的�
     [first, last].map(({ delay }) => delay.reduce((total, frame) => total + frame, 0)),
     [1000, 1000],
   )
-  const fromText = await request(
-    '/quick-gif',
-    'POST',
+  const fromText = await quotedQuickGifPreview(
+    request,
     { gifMode: 'storyboard', prompt: parameters.action },
-    200,
     { Accept: 'application/json' },
   )
   assert.ok(fromText.preview.startsWith('data:image/gif;base64,'))

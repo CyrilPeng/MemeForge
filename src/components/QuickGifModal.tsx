@@ -28,6 +28,8 @@ type QuickGifJob = {
   animation?: AnimationDesign
 }
 
+type QuickGifEstimate = { imageCalls: number; planningCalls: number; estimateId: string }
+
 const stageLabels: Record<QuickGifJob['stage'], string> = {
   queued: '正在排队',
   planning: '正在规划动作',
@@ -156,17 +158,27 @@ export default function QuickGifModal({
     try {
       const { imageCalls, planningCalls } = retry && job ? job.retryEstimate : estimate
       const settingsVersion = imageCalls || planningCalls ? settings.version : undefined
-      const next =
-        retry && job
-          ? await post<QuickGifJob>(`/quick-gif/jobs/${job.id}/retry`, { settingsVersion })
-          : await post<QuickGifJob>('/quick-gif/jobs', {
-              ...options,
-              settingsVersion,
-              autoPlan: automaticDesign,
-              animation: storyboard ? animation : undefined,
-              prompt,
-              dataUrl: image?.dataUrl,
-            })
+      let next: QuickGifJob
+      if (retry && job) {
+        const quote = await post<QuickGifEstimate>(`/quick-gif/jobs/${job.id}/retry/estimate`, {
+          settingsVersion,
+        })
+        next = await post<QuickGifJob>(`/quick-gif/jobs/${job.id}/retry`, {
+          settingsVersion,
+          estimateId: quote.estimateId,
+        })
+      } else {
+        const body = {
+          ...options,
+          settingsVersion,
+          autoPlan: automaticDesign,
+          animation: storyboard ? animation : undefined,
+          prompt,
+          dataUrl: image?.dataUrl,
+        }
+        const quote = await post<QuickGifEstimate>('/quick-gif/estimate', body)
+        next = await post<QuickGifJob>('/quick-gif/jobs', { ...body, estimateId: quote.estimateId })
+      }
       if (!retry)
         setSubmitted({
           id: next.id,

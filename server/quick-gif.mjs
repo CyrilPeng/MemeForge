@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { planStickerAnimation, renderStickerGif, supportsStoryboard } from './animation.mjs'
@@ -7,9 +7,71 @@ import { generateImage, safeProviderError } from './providers.mjs'
 import { supportsDrawing, supportsPlanning } from './schemas.mjs'
 import { readImageUpload } from './sticker-assets.mjs'
 import { acceptsReferenceImages } from '../shared/image-capabilities.mjs'
+import { estimateCost } from '../shared/model-cost.mjs'
 
 const RECORD = 'quick-gif/job.json'
 const active = (job) => job && ['queued', 'running'].includes(job.status)
+
+// Quotes are recomputed from the current settings, so restarting the service
+// invalidates an open quote without touching the saved job.
+const quoteKey = randomBytes(32)
+
+export function quickGifCalls(
+  options,
+  { hasSource = false, hasReference = Boolean(options.dataUrl), hasAnimation = false } = {},
+) {
+  const imageCalls =
+    Number(!hasSource && !hasReference) +
+    (options.gifMode === 'ai'
+      ? options.frames
+      : Number(['storyboard', 'native'].includes(options.gifMode)))
+  const planningCalls = Number(
+    options.gifMode === 'storyboard' && options.autoPlan && !hasAnimation && !options.animation,
+  )
+  return { imageCalls, planningCalls }
+}
+
+export function estimateQuickGif(options, settings, state = {}) {
+  const calls = quickGifCalls(options, state)
+  const { dataUrl, ...rest } = options
+  const estimateId = createHmac('sha256', quoteKey)
+    .update(
+      JSON.stringify([
+        rest,
+        dataUrl ? createHash('sha256').update(dataUrl).digest('hex') : null,
+        state,
+        settings.proxyUrl,
+        settings.image,
+        settings.gif.endpoint,
+        settings.chat,
+        settings.pricing,
+      ]),
+    )
+    .digest('base64url')
+  return {
+    ...calls,
+    estimateId,
+    cost: estimateCost(settings, { image: calls.imageCalls, chat: calls.planningCalls }),
+    model: calls.imageCalls ? settings.image.model : '本地处理',
+    planningModel: calls.planningCalls ? settings.chat.model : null,
+  }
+}
+
+export function requireQuickGifEstimate(estimate, estimateId) {
+  if (!estimate.imageCalls && !estimate.planningCalls) return
+  if (estimateId === undefined)
+    throw Object.assign(new Error('请先查看并确认本次模型调用估算。'), {
+      status: 409,
+      code: 'estimate_required',
+      estimate,
+    })
+  if (estimateId !== estimate.estimateId)
+    throw Object.assign(new Error('估算已变化，请核对新的估算后再确认。'), {
+      status: 409,
+      code: 'estimate_changed',
+      estimate,
+    })
+}
 
 function validateMode(options, settings, hasSource) {
   let error
@@ -144,22 +206,22 @@ export class QuickGifJobs {
       prompt: options.prompt,
       gifMode: options.gifMode,
       frames: options.frames,
-      retryEstimate: {
-        imageCalls:
-          Number(!job.hasSource && !job.hasReference) +
-          (options.gifMode === 'ai'
-            ? options.frames
-            : Number(['storyboard', 'native'].includes(options.gifMode))),
-        planningCalls: Number(
-          options.gifMode === 'storyboard' &&
-            options.autoPlan &&
-            !job.animation &&
-            !options.animation,
-        ),
-      },
+      retryEstimate: quickGifCalls(this.retryOptions(job), this.retryState(job)),
       lastSuccessfulUrl:
         this.successfulId(job) && '/api/quick-gif/jobs/' + this.successfulId(job) + '/result',
       resultUrl: status === 'completed' ? '/api/quick-gif/jobs/' + id + '/result' : undefined,
+    }
+  }
+
+  retryOptions(job) {
+    return { ...job.options, animation: job.animation ?? job.options.animation }
+  }
+
+  retryState(job) {
+    return {
+      hasSource: job.hasSource,
+      hasReference: job.hasReference,
+      hasAnimation: Boolean(job.animation),
     }
   }
 
@@ -169,11 +231,19 @@ export class QuickGifJobs {
     return this.job
   }
 
-  async start({ dataUrl, ...options }) {
+  estimateRetry(id) {
+    const job = this.current(id)
+    const settings = structuredClone(this.store.settings)
+    validateMode(this.retryOptions(job), settings, job.hasSource || job.hasReference)
+    return estimateQuickGif(this.retryOptions(job), settings, this.retryState(job))
+  }
+
+  async start({ dataUrl, estimateId, ...options }) {
     if (this.starting || active(this.job))
       throw Object.assign(new Error('已有一张动图正在生成。'), { status: 409 })
     const settings = structuredClone(this.store.settings)
     validateMode(options, settings, Boolean(dataUrl))
+    requireQuickGifEstimate(estimateQuickGif({ dataUrl, ...options }, settings), estimateId)
     this.starting = true
     try {
       const job = {
@@ -207,16 +277,14 @@ export class QuickGifJobs {
     }
   }
 
-  async retry(id) {
+  async retry(id, estimateId) {
     const job = this.current(id)
     if (this.starting || !['failed', 'cancelled'].includes(job.status))
       throw Object.assign(new Error('此任务当前无法重试。'), { status: 409 })
     const settings = structuredClone(this.store.settings)
-    validateMode(
-      { ...job.options, animation: job.animation ?? job.options.animation },
-      settings,
-      job.hasSource || job.hasReference,
-    )
+    const options = this.retryOptions(job)
+    validateMode(options, settings, job.hasSource || job.hasReference)
+    requireQuickGifEstimate(estimateQuickGif(options, settings, this.retryState(job)), estimateId)
     const queued = { ...job, status: 'queued', stage: 'queued', error: undefined }
     this.starting = true
     try {
