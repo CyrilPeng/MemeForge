@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, CheckCircle2, LoaderCircle } from 'lucide-react'
+import { AlertTriangle, ArrowRight, CheckCircle2, LoaderCircle } from 'lucide-react'
 import { api } from '../api'
 import type { ExportCheck, WechatProfile } from '../types'
 
@@ -64,12 +64,21 @@ export default function WechatPreflight({
           </button>
         </div>
       </div>
-      <div className="wechat-preflight-status" role="status">
+      <div
+        className={`wechat-preflight-status ${
+          current?.result ? (current.result.ready ? 'ready' : 'blocking') : ''
+        }`}
+        role="status"
+      >
         {paused ? (
           '操作结束后更新检查。'
         ) : current?.result ? (
           <>
-            {current.result.ready && <CheckCircle2 aria-hidden="true" size={15} />}
+            {current.result.ready ? (
+              <CheckCircle2 aria-hidden="true" size={15} />
+            ) : (
+              <AlertTriangle aria-hidden="true" size={15} />
+            )}
             {current.result.completed}/{current.result.expected} 张主图 ·{' '}
             {current.result.ready ? '通过预检' : issues.length + ' 项需要处理'}
           </>

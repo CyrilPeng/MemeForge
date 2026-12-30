@@ -1277,13 +1277,13 @@ export default function App() {
                     需求清单
                   </button>
                   {completed ? (
-                    <button className="button primary" onClick={() => setShowExport('project')}>
+                    <button className="button secondary" onClick={() => setShowExport('project')}>
                       <Download aria-hidden="true" size={16} />
                       导出素材包
                     </button>
                   ) : (
                     <button
-                      className="button primary"
+                      className="button secondary"
                       onClick={() =>
                         changeStep(
                           step === 'idea'

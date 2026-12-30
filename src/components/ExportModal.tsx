@@ -391,7 +391,7 @@ export default function ExportModal({
         </details>
       )}
       {blockers.length > 0 && (
-        <section aria-label="需要处理的文件" className="export-issues">
+        <section aria-label="需要处理的文件" className="export-issues blocking">
           <h3>{blockers.length} 项需要处理</h3>
           <ul>
             {blockers.map(({ path, message }) => (
