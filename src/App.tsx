@@ -770,12 +770,12 @@ export default function App() {
     return saved
   }
 
-  async function cancelJob() {
-    if (!project || !activeJob) return
+  async function cancelJob(job = activeJob) {
+    if (!project || !job) return
     try {
-      const latest = await post<Project>(`/projects/${project.id}/jobs/${activeJob.id}/cancel`)
+      const latest = await post<Project>(`/projects/${project.id}/jobs/${job.id}/cancel`)
       acceptProject(latest)
-      const cancelled = latest.jobs.find(({ id }) => id === activeJob.id)
+      const cancelled = latest.jobs.find(({ id }) => id === job.id)
       notify(
         cancelled?.cancelling
           ? '正在取消任务，已完成的素材会保留。'
@@ -1216,6 +1216,7 @@ export default function App() {
               onRetry={requestGeneration}
               onResume={resumeJob}
               onSuite={openSuite}
+              onCancel={(job) => void cancelJob(job)}
               onStudio={() => changeView('studio')}
             />
           ) : (

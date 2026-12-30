@@ -874,6 +874,7 @@ export function ActivityView({
   onRetry,
   onResume,
   onSuite,
+  onCancel,
   onStudio,
 }: {
   project: Project
@@ -881,6 +882,7 @@ export function ActivityView({
   onRetry: (parameters: JobParameters) => void
   onResume: (job: Job) => void
   onSuite: (job: Job) => void
+  onCancel: (job: Job) => void
   onStudio: () => void
 }) {
   const imageCalls = project.usage.filter(
@@ -937,74 +939,97 @@ export function ActivityView({
             </button>
           </div>
         ) : (
-          project.jobs.map((job) => (
-            <details className="job-record" key={job.id}>
-              <summary>
-                <span className="job-record-icon">
-                  <ImagePlus aria-hidden="true" size={17} />
-                </span>
-                <span>
-                  <strong>{jobName(job)}</strong>
-                  <small>
-                    {formatTime(job.createdAt)} · {job.succeeded}/{job.total} 项完成 · {job.calls}{' '}
-                    次 API 调用
-                  </small>
-                </span>
-                <span className={`job-status ${job.status}`}>
-                  {JOB_STATES[job.status] || job.status}
-                </span>
-              </summary>
-              <div className="job-record-items">
-                {job.kind === 'suite' && (
-                  <button
-                    className="button small secondary"
-                    disabled={busy}
-                    onClick={() => onSuite(job)}
-                  >
-                    查看整套任务
-                  </button>
-                )}
-                {job.kind !== 'suite' &&
-                  job.interrupted &&
-                  job.items.some(({ status }) => status !== 'completed') &&
-                  !project.jobs.some(({ resumeOf }) => resumeOf === job.id) && (
-                    <div>
-                      <span>服务重启时，此任务还有未完成项。</span>
+          project.jobs.map((job) => {
+            const active = ['running', 'queued'].includes(job.status)
+            return (
+              <details className="job-record" key={job.id} open={active}>
+                <summary>
+                  <span className="job-record-icon">
+                    <ImagePlus aria-hidden="true" size={17} />
+                  </span>
+                  <span>
+                    <strong>{jobName(job)}</strong>
+                    <small>
+                      {formatTime(job.createdAt)} · {job.succeeded}/{job.total} 项完成 · {job.calls}{' '}
+                      次 API 调用
+                    </small>
+                  </span>
+                  <span className={`job-status ${job.status}`}>
+                    {JOB_STATES[job.status] || job.status}
+                  </span>
+                </summary>
+                <div className="job-record-items">
+                  {active && (
+                    <div className="job-record-progress">
+                      <progress
+                        value={job.progress}
+                        max={job.total}
+                        aria-label={`${jobName(job)}进度`}
+                      />
+                      <span>
+                        {job.items.find((item) => item.status === 'running')?.detail ||
+                          `${job.progress}/${job.total} 项已处理`}
+                      </span>
                       <button
                         className="button small secondary"
-                        disabled={busy}
-                        onClick={() => onResume(job)}
+                        disabled={busy || job.cancelling}
+                        onClick={() => onCancel(job)}
                       >
-                        <RotateCcw aria-hidden="true" size={14} />
-                        续跑未完成项
+                        {job.cancelling ? '取消中…' : '取消任务'}
                       </button>
                     </div>
                   )}
-                {job.items.map((item) => (
-                  <div key={[item.phase, item.id].join('-')}>
-                    <span>
-                      {item.label}
-                      <small>
-                        {item.error ||
-                          (item.status === 'running' && item.detail) ||
-                          JOB_STATES[item.status]}
-                      </small>
-                    </span>
-                    {job.kind !== 'suite' && item.status === 'failed' && (
-                      <button
-                        className="button small secondary"
-                        disabled={busy}
-                        onClick={() => onRetry(retryJobParameters(job, [item]))}
-                      >
-                        <RotateCcw aria-hidden="true" size={14} />
-                        重试
-                      </button>
+                  {job.kind === 'suite' && (
+                    <button
+                      className="button small secondary"
+                      disabled={busy}
+                      onClick={() => onSuite(job)}
+                    >
+                      查看整套任务
+                    </button>
+                  )}
+                  {job.kind !== 'suite' &&
+                    job.interrupted &&
+                    job.items.some(({ status }) => status !== 'completed') &&
+                    !project.jobs.some(({ resumeOf }) => resumeOf === job.id) && (
+                      <div>
+                        <span>服务重启时，此任务还有未完成项。</span>
+                        <button
+                          className="button small secondary"
+                          disabled={busy}
+                          onClick={() => onResume(job)}
+                        >
+                          <RotateCcw aria-hidden="true" size={14} />
+                          续跑未完成项
+                        </button>
+                      </div>
                     )}
-                  </div>
-                ))}
-              </div>
-            </details>
-          ))
+                  {job.items.map((item) => (
+                    <div key={[item.phase, item.id].join('-')}>
+                      <span>
+                        {item.label}
+                        <small>
+                          {item.error ||
+                            (item.status === 'running' && item.detail) ||
+                            JOB_STATES[item.status]}
+                        </small>
+                      </span>
+                      {job.kind !== 'suite' && item.status === 'failed' && (
+                        <button
+                          className="button small secondary"
+                          disabled={busy}
+                          onClick={() => onRetry(retryJobParameters(job, [item]))}
+                        >
+                          <RotateCcw aria-hidden="true" size={14} />
+                          重试
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )
+          })
         )}
       </section>
       <section className="activity-section">
