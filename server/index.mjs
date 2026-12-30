@@ -16,6 +16,7 @@ import {
   checkWorkspaceAccess,
   createAuthenticationLimiter,
   deploymentOptions,
+  matchesProxySecret,
   matchesWorkspaceAuthorization,
   trustedProxyRequest,
 } from './deployment.mjs'
@@ -75,8 +76,12 @@ export async function createApp({
   dataDirectory = process.env.DATA_DIR || path.join(repositoryRoot, '.data'),
   env = process.env,
 } = {}) {
-  const { publicOrigin, authentication, trustedProxyIp, proxyAuthentication } =
+  const { publicOrigin, authentication, trustedProxyIp, proxyAuthentication, proxySecret } =
     deploymentOptions(env)
+  if (proxyAuthentication && !proxySecret)
+    console.warn(
+      '反代认证已启用但未设置 MEME_FORGE_PROXY_SECRET，工作台无法确认反代是否已完成登录。',
+    )
   const protectedWorkspace = Boolean(authentication || proxyAuthentication)
   const store = await new Store(dataDirectory, { env }).initialize()
   const webdav = await new ProjectSync(store).initialize()
@@ -159,6 +164,11 @@ export async function createApp({
     if (denial) return response.status(denial.status).json({ error: denial.error })
     if (proxyAuthentication && !trustedProxyRequest(request, publicOrigin, trustedProxyIp))
       return response.status(403).json({ error: '请通过配置的 HTTPS 反代访问工作台。' })
+    if (
+      proxyAuthentication &&
+      !matchesProxySecret(request.get('X-Meme-Forge-Proxy-Secret'), proxySecret)
+    )
+      return response.status(403).json({ error: '反代未提供有效的工作台密钥。' })
     if (!authentication) return next()
 
     const authorization = request.get('Authorization')

@@ -90,12 +90,21 @@ export function deploymentOptions(env) {
     publicOrigin,
     trustedProxyIp,
     proxyAuthentication,
+    proxySecret: env.MEME_FORGE_PROXY_SECRET?.trim() || '',
     authentication: authorization && credentialDigest(authorization.slice(6)),
   }
 }
 
-export function createAuthenticationLimiter({ attempts = 5, cooldown = 30_000 } = {}) {
+export function createAuthenticationLimiter({
+  attempts = 5,
+  cooldown = 30_000,
+  globalAttempts = 30,
+  globalCooldown = 60_000,
+  capacity = 4096,
+} = {}) {
   const failures = new Map()
+  let global = { count: 0, until: 0 }
+  let saturatedUntil = 0
   function current(address, now) {
     const record = failures.get(address)
     if (record && record.until > now) return record
@@ -103,6 +112,10 @@ export function createAuthenticationLimiter({ attempts = 5, cooldown = 30_000 } 
   }
   return {
     retryAfter(address, now = Date.now()) {
+      if (saturatedUntil > now) return Math.ceil((saturatedUntil - now) / 1000)
+      // Rotating source addresses must not buy unlimited attempts.
+      if (global.until > now && global.count >= globalAttempts)
+        return Math.ceil((global.until - now) / 1000)
       const record = current(address, now)
       return record && record.count >= attempts ? Math.ceil((record.until - now) / 1000) : 0
     },
@@ -110,12 +123,24 @@ export function createAuthenticationLimiter({ attempts = 5, cooldown = 30_000 } 
       const count = (current(address, now)?.count ?? 0) + 1
       failures.delete(address)
       failures.set(address, { count, until: now + cooldown })
-      if (failures.size > 4096) failures.delete(failures.keys().next().value)
+      global = { count: (global.until > now ? global.count : 0) + 1, until: now + globalCooldown }
+      if (failures.size > capacity) {
+        for (const [key, record] of failures) if (record.until <= now) failures.delete(key)
+        // A full table blocks everyone instead of letting an attacker flush other records.
+        if (failures.size > capacity) saturatedUntil = now + cooldown
+      }
     },
     clear(address) {
       failures.delete(address)
     },
   }
+}
+
+export function matchesProxySecret(header, secret) {
+  if (!secret) return true
+  if (typeof header !== 'string') return false
+  const digest = (value) => createHash('sha256').update(value).digest()
+  return timingSafeEqual(digest(header), digest(secret))
 }
 
 export function checkWorkspaceAccess(headers, publicOrigin, { method, path } = {}) {

@@ -79,11 +79,13 @@ ssh -N -L 8787:127.0.0.1:8787 user@your-server
 MEME_FORGE_PUBLIC_ORIGIN=https://studio.example.com
 MEME_FORGE_AUTH_USERNAME=your-user
 MEME_FORGE_AUTH_PASSWORD='replace-with-your-password'
+# 使用反代认证（MEME_FORGE_PROXY_AUTH=true）时建议一并填写
+MEME_FORGE_PROXY_SECRET=replace-with-a-shared-secret
 ```
 
 内置登录保护页面、素材和 API。密码含美元符号、井号或空格时，可用单引号包住。更新凭据后执行 `docker compose up -d --force-recreate --wait`。
 
-反代已保护整个站点时，可设置 `MEME_FORGE_PROXY_AUTH=true` 和 `MEME_FORGE_TRUSTED_PROXY_IP` 并留空内置登录两项。填写工作台实际看到的反代 IP。内置登录会在同一地址连续 5 次凭据校验失败后暂停校验 30 秒，正确凭据也要等待；不带凭据打开登录提示不计入次数。多用户经同一反代访问时，请配置可信反代 IP，并让反代用核实过的客户端地址覆盖 `X-Real-IP`，避免所有人共用反代地址的额度。
+反代已保护整个站点时，可设置 `MEME_FORGE_PROXY_AUTH=true` 和 `MEME_FORGE_TRUSTED_PROXY_IP` 并留空内置登录两项。填写工作台实际看到的反代 IP。建议同时设置 `MEME_FORGE_PROXY_SECRET`，并让反代在每个请求上附加同值的 `X-Meme-Forge-Proxy-Secret` 请求头；设置后工作台会校验该密钥，缺失或不匹配一律拒绝，避免反代上多配一个未加认证的入口时工作台对所有人开放。内置登录会在同一地址连续 5 次凭据校验失败后暂停校验 30 秒，正确凭据也要等待；不带凭据打开登录提示不计入次数。多用户经同一反代访问时，请配置可信反代 IP，并让反代用核实过的客户端地址覆盖 `X-Real-IP`，避免所有人共用反代地址的额度。
 
 ## 快速上手
 
