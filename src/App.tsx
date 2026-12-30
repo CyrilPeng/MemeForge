@@ -1325,7 +1325,8 @@ export default function App() {
                             index + 1
                           )}
                         </span>
-                        <span>{item.label}</span>
+                        <span className="step-label">{item.label}</span>
+                        <span className="step-label-short">{item.short}</span>
                         {index < STEPS.length - 1 && (
                           <ChevronRight aria-hidden="true" size={13} className="step-chevron" />
                         )}
