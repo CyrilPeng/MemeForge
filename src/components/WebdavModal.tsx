@@ -213,6 +213,17 @@ function ConflictPanel({
 }) {
   const localDeleted = conflict.local.state === 'deleted'
   const cloudDeleted = conflict.remote.state === 'deleted'
+  const [pending, setPending] = useState<SyncChoice>()
+  useEffect(() => setPending(undefined), [conflict])
+  const pendingWarning = !pending
+    ? ''
+    : pending === 'remote'
+      ? cloudDeleted
+        ? '确认接受云端删除？本机的原稿、草稿和对话会被移除，无法恢复。'
+        : '确认使用云端版本？本机这份作品的修改会被覆盖。'
+      : localDeleted
+        ? '确认同步永久删除？作品会从云端列表中移除。'
+        : '确认上传本机版本？云端这份作品的修改会被覆盖。'
   return (
     <section className="webdav-conflict" aria-label="同步冲突">
       <h3>请选择保留的版本</h3>
@@ -256,14 +267,42 @@ function ConflictPanel({
         <button
           className="button secondary"
           disabled={disabled}
-          onClick={() => onResolve('remote')}
+          onClick={() => (localDeleted ? onResolve('remote') : setPending('remote'))}
         >
           {localDeleted ? '恢复云端作品' : cloudDeleted ? '接受云端删除' : '使用云端版本'}
         </button>
-        <button className="button secondary" disabled={disabled} onClick={() => onResolve('local')}>
+        <button
+          className="button secondary"
+          disabled={disabled}
+          onClick={() => setPending('local')}
+        >
           {localDeleted ? '同步永久删除' : '上传本机版本'}
         </button>
       </div>
+      {pending && (
+        <div className="error-box" role="alert">
+          <p>{pendingWarning}</p>
+          <div className="button-row">
+            <button
+              className="button small secondary"
+              disabled={disabled}
+              onClick={() => setPending(undefined)}
+            >
+              取消
+            </button>
+            <button
+              className="button small danger"
+              disabled={disabled}
+              onClick={() => {
+                onResolve(pending)
+                setPending(undefined)
+              }}
+            >
+              确认
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   )
 }
