@@ -5,7 +5,7 @@ const storageKey = (id) => `meme-forge-plan-draft:${id}`
 
 function restore(id, basedOn) {
   try {
-    const stored = JSON.parse(sessionStorage.getItem(storageKey(id)) || 'null')
+    const stored = JSON.parse(localStorage.getItem(storageKey(id)) || 'null')
     if (stored?.draft?.id && Array.isArray(stored.draft.plan?.stickers)) return stored
     if (Number.isInteger(stored?.revision) && Array.isArray(stored.plan?.stickers))
       return { draft: { ...stored, id: crypto.randomUUID() }, basedOn }
@@ -64,8 +64,8 @@ class DraftQueue {
   update(patch) {
     if ('local' in patch) {
       try {
-        if (patch.local) sessionStorage.setItem(storageKey(this.id), JSON.stringify(patch.local))
-        else sessionStorage.removeItem(storageKey(this.id))
+        if (patch.local) localStorage.setItem(storageKey(this.id), JSON.stringify(patch.local))
+        else localStorage.removeItem(storageKey(this.id))
       } catch {
         // Do not report this memory-only edit as saved to the work.
       }
