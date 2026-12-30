@@ -5,7 +5,7 @@ import path from 'node:path'
 import sharp from 'sharp'
 import { createApp } from '../server/index.mjs'
 import { seriesPlan } from '../server/characters.mjs'
-import { fixture, json, listen, readBody } from './helpers.mjs'
+import { fixture, json, listen, putPlan, readBody } from './helpers.mjs'
 import { characterPlan } from './sticker-fixtures.mjs'
 import { PROJECT_BACKUP_MANIFEST, readProjectArchive } from '../server/project-backup.mjs'
 
@@ -231,7 +231,7 @@ test('系列起草只发送选定图片及历史摘要，保存清单后保留�
   assert.equal(planned.planDraft.plan.style, project.plan.style)
   assert.equal(project.plan.textMode, 'none')
   assert.equal(planned.planDraft.plan.textMode, 'none')
-  const saved = await request(route + '/plan', 'PUT', planned.planDraft.plan, 200, {
+  const saved = await putPlan(request, route, planned.planDraft.plan, 200, {
     'x-meme-forge-plan-draft': planned.planDraft.id,
   })
   assert.equal(saved.plan.stickers[0].label, '搭帐篷')

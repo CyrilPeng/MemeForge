@@ -10,7 +10,7 @@ import { createApp } from '../server/index.mjs'
 import { editStickerGif, encodeGif } from '../server/images.mjs'
 import { jobSchema } from '../server/schemas.mjs'
 import { projectAssets } from '../server/store.mjs'
-import { fixture, listen } from './helpers.mjs'
+import { fixture, listen, putPlan } from './helpers.mjs'
 
 test('未完成的需求清单随作品保存，重启后保留并校验清单与草稿版本', async (test) => {
   const { request, store } = await fixture(test)
@@ -30,21 +30,21 @@ test('未完成的需求清单随作品保存，重启后保留并校验清单�
 
   const another = { ...draft, id: randomUUID() }
   await request(route + '/plan-draft', 'PUT', { draft: another }, 409, { 'If-Match': '"none"' })
-  const updated = await request(route + '/plan', 'PUT', { ...project.plan, name: '新清单' })
+  const updated = await putPlan(request, route, { ...project.plan, name: '新清单' })
   assert.equal(updated.planRevision, project.planRevision + 1)
   assert.deepEqual(updated.planDraft, draft)
   const { store: restarted } = await createApp({ dataDirectory: store.directory, env: {} })
   assert.deepEqual(restarted.getProject(project.id).planDraft, draft)
 
-  await request(route + '/plan', 'PUT', project.plan, 409, {
+  await putPlan(request, route, project.plan, 409, {
     'If-Match': `"${project.planRevision}"`,
     'X-Meme-Forge-Plan-Draft': draft.id,
   })
-  await request(route + '/plan', 'PUT', draft.plan, 400, {
+  await putPlan(request, route, draft.plan, 400, {
     'If-Match': `"${updated.planRevision}"`,
     'X-Meme-Forge-Plan-Draft': draft.id,
   })
-  const published = await request(route + '/plan', 'PUT', project.plan, 200, {
+  const published = await putPlan(request, route, project.plan, 200, {
     'If-Match': `"${updated.planRevision}"`,
     'X-Meme-Forge-Plan-Draft': draft.id,
   })
@@ -408,7 +408,7 @@ test('聊天首条写盘失败不发送模型请求，消息与互斥锁可在�
   assert.deepEqual(after.messages, initial.messages)
   const disk = () => store.readJson('projects/' + project.id + '/project.json')
   assert.deepEqual((await disk()).messages, initial.messages)
-  await request(route + '/plan', 'PUT', { ...project.plan, name: '仍可编辑' })
+  await putPlan(request, route, { ...project.plan, name: '仍可编辑' })
   const retried = await request(route + '/chat', 'POST', { message: '请帮我规划' })
   assert.equal(calls, 1)
   assert.deepEqual(

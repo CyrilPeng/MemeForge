@@ -130,8 +130,10 @@ async function davFixture(
 }
 
 async function rename(workspace, id, name) {
-  const { plan } = await workspace.request('/projects/' + id)
-  return workspace.request('/projects/' + id + '/plan', 'PUT', { ...plan, name })
+  const project = await workspace.request('/projects/' + id)
+  return workspace.request('/projects/' + id + '/plan', 'PUT', { ...project.plan, name }, 200, {
+    'If-Match': `"${project.planRevision}"`,
+  })
 }
 
 const cloud = (workspace) => workspace.request('/webdav/catalog')

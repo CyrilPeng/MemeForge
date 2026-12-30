@@ -3,7 +3,7 @@ import test from 'node:test'
 import JSZip from 'jszip'
 import sharp from 'sharp'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
-import { fixture, json, listen, readBody } from './helpers.mjs'
+import { fixture, json, listen, putDesigns, readBody } from './helpers.mjs'
 import { storyboardSheet } from './sticker-fixtures.mjs'
 
 const review = { mode: 'review', vision: true }
@@ -342,7 +342,7 @@ test('单张对比稿无需质检报告，绑定原稿、说明和帧，放弃�
   assert.equal(whole.job.calls, 1)
   assert.deepEqual(whole.project.stickers, before.stickers)
   const animation = { start: '收手', action: '抬爪', peak: '握拳', loop: '放下' }
-  const revised = await request(route + '/animation-designs', 'PUT', { '03': animation })
+  const revised = await putDesigns(request, route, { '03': animation })
   assert.equal(revised.stickers['03'].gif.id, original.id)
   assert.ok(!revised.stickers['03'].gifStale)
   await decide(whole.project.repairCandidates[0], 'accept', 409)

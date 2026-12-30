@@ -23,6 +23,14 @@ export default function StickerCountPicker({ value, onChange }: Props) {
     Number.isInteger(parsed) && parsed >= STICKER_COUNT_MIN && parsed <= STICKER_COUNT_MAX
   const custom = !STICKER_COUNT_PRESETS.includes(value as (typeof STICKER_COUNT_PRESETS)[number])
 
+  // A custom count only applies once the user finishes typing, so an intermediate
+  // keystroke can never shrink the manifest on its own.
+  function commit() {
+    const next = input.trim() === '' || !Number.isInteger(parsed) ? value : normalize(parsed)
+    setInput(String(next))
+    if (next !== value) onChange(next)
+  }
+
   return (
     <div className="sticker-count-picker">
       <div className="segmented" role="group" aria-label="表情数量">
@@ -32,10 +40,7 @@ export default function StickerCountPicker({ value, onChange }: Props) {
             type="button"
             className={value === count ? 'active' : ''}
             aria-pressed={value === count}
-            onClick={() => {
-              setInput(String(count))
-              onChange(count)
-            }}
+            onClick={() => onChange(count)}
           >
             {count === 9 ? '9 张 · 九宫格' : String(count) + ' 张'}
           </button>
@@ -53,24 +58,16 @@ export default function StickerCountPicker({ value, onChange }: Props) {
           aria-label={'自定义表情数量，' + STICKER_COUNT_MIN + ' 到 ' + STICKER_COUNT_MAX + ' 张'}
           aria-invalid={focused && input !== '' && !valid}
           onFocus={() => setFocused(true)}
-          onChange={(event) => {
-            const next = event.target.value
-            setInput(next)
-            const nextValue = Number(next)
-            if (
-              Number.isInteger(nextValue) &&
-              nextValue >= STICKER_COUNT_MIN &&
-              nextValue <= STICKER_COUNT_MAX
-            )
-              onChange(nextValue)
+          onChange={(event) => setInput(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              commit()
+            }
           }}
           onBlur={() => {
             setFocused(false)
-            if (!valid) {
-              const fallback = Number.isInteger(parsed) ? normalize(parsed) : value
-              setInput(String(fallback))
-              onChange(fallback)
-            }
+            commit()
           }}
         />
         <small>

@@ -387,7 +387,7 @@ async function libraryRefreshOrder(fx) {
 
 async function importedStep(fx) {
   const { a } = fx
-  await fx.api(route(a, '/plan'), 'PUT', { ...a.plan, character: '刚设定的角色' })
+  await fx.putVersioned(route(a, '/plan'), { ...a.plan, character: '刚设定的角色' })
   const p = await fx.tab(a)
   await p.click('nav[aria-label="主导航"] button', '我的表情包')
   await p.click('.library-view button', '导入 ZIP')

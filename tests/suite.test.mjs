@@ -3,7 +3,7 @@ import test from 'node:test'
 import sharp from 'sharp'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
 import { animationSignature } from '../server/versions.mjs'
-import { fixture, json, listen, readBody } from './helpers.mjs'
+import { fixture, json, listen, putPlan, readBody } from './helpers.mjs'
 import { characterPlan, storyboardSheet } from './sticker-fixtures.mjs'
 
 const plan = characterPlan(8)
@@ -100,7 +100,7 @@ test('整套报价按模型计价，超出预算、缺少确认、报价过期�
 
 test('先试做定妆候选，采用后试做三张静态图，整套生成仅补齐其余五张', async (t) => {
   const { route, request, calls, estimate, run } = await suiteFixture(t)
-  await request(route + '/plan', 'PUT', plan)
+  await putPlan(request, route, plan)
   const trial = { mode: 'trial', animated: false }
   const portrait = await run(trial)
   assert.equal(portrait.job.status, 'completed')
@@ -168,7 +168,7 @@ test('主题自动起草后采用定妆，批量设计写回清单并生成八�
 
 test('整套宫格请求超时只重发一次整组，不把八格拆成八个收费请求', async (t) => {
   const { run, route, request, calls, model } = await suiteFixture(t)
-  await request(route + '/plan', 'PUT', plan)
+  await putPlan(request, route, plan)
   await request('/settings', 'PUT', { image: { batchMode: 'grid' } })
   model.gridTimeout = true
   const result = await run({ mode: 'full', animated: false, retries: 3 })

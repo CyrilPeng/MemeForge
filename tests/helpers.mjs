@@ -68,6 +68,40 @@ export async function fixture(test, { seed = false } = {}) {
   return { base, store, runner, request, waitJob, dataDirectory }
 }
 
+export async function quotedQuickGif(request, options, expected = 202) {
+  const { estimateId } = await request('/quick-gif/estimate', 'POST', options)
+  assert.ok(estimateId, '测试客户端必须回传服务端提供的估算标识')
+  return request('/quick-gif/jobs', 'POST', { ...options, estimateId }, expected)
+}
+
+export async function quotedQuickGifRetry(request, id, body = {}, expected = 202) {
+  const { estimateId } = await request(`/quick-gif/jobs/${id}/retry/estimate`, 'POST', body)
+  assert.ok(estimateId, '测试客户端必须回传服务端提供的估算标识')
+  return request(`/quick-gif/jobs/${id}/retry`, 'POST', { ...body, estimateId }, expected)
+}
+
+export async function quotedQuickGifPreview(request, options, headers = {}) {
+  const { estimateId } = await request('/quick-gif/estimate', 'POST', options)
+  assert.ok(estimateId, '测试客户端必须回传服务端提供的估算标识')
+  return request('/quick-gif', 'POST', { ...options, estimateId }, 200, headers)
+}
+
+// Manifest writes require the current plan revision, exactly as the workspace client sends it.
+export async function putPlan(request, route, plan, expected = 200, headers = {}) {
+  const project = await request(route)
+  return request(route + '/plan', 'PUT', plan, expected, {
+    'If-Match': `"${project.planRevision}"`,
+    ...headers,
+  })
+}
+
+export async function putDesigns(request, route, designs, expected = 200) {
+  const project = await request(route)
+  return request(route + '/animation-designs', 'PUT', designs, expected, {
+    'If-Match': `"${project.planRevision}"`,
+  })
+}
+
 export async function confirmedJob(request, projectId, parameters) {
   const route = '/projects/' + projectId
   const { estimateId } = await request(route + '/estimate', 'POST', parameters)

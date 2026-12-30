@@ -5,7 +5,7 @@ import sharp from 'sharp'
 import { encodeGif, motionFrames, normalizeSticker } from '../server/images.mjs'
 import { readStickerArtwork } from '../server/captions.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
-import { fixture } from './helpers.mjs'
+import { fixture, putPlan } from './helpers.mjs'
 import { captionEditBase, captionSettings, rebaseCaptionEdit } from '../shared/sticker-download.mjs'
 
 for (const stickerId of [undefined, '01']) {
@@ -150,7 +150,7 @@ test('微信含义词超限与重复会阻止导出，清单名称能定位数�
   const { plan } = await request(route)
   plan.stickers[0].wechatKeyword = '下班回家啦'
   plan.stickers[1].wechatKeyword = plan.stickers[2].label
-  await request(route + '/plan', 'PUT', plan)
+  await putPlan(request, route, plan)
   const profile = '?profile=wechat-static'
   const check = await request(route + '/export-check' + profile)
   assert.equal(check.ready, false)
@@ -169,7 +169,7 @@ test('微信含义词超限与重复会阻止导出，清单名称能定位数�
 
   plan.stickers[0].wechatKeyword = '回家啦'
   plan.stickers[1].wechatKeyword = '摸鱼'
-  await request(route + '/plan', 'PUT', plan)
+  await putPlan(request, route, plan)
   const response = await fetch(`${base}/api${route}/export${profile}`)
   assert.equal(response.status, 200)
   const zip = await JSZip.loadAsync(await response.arrayBuffer())

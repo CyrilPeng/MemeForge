@@ -316,7 +316,7 @@ async function staleEstimate(fx) {
     document.querySelector('dialog[open]')?.textContent.includes('16 项素材'),
   )
   const current = await fx.api(route(a))
-  await fx.api(route(a, '/plan'), 'PUT', {
+  await fx.putVersioned(route(a, '/plan'), {
     ...current.plan,
     count: 8,
     stickers: current.plan.stickers.slice(0, 8),
@@ -376,7 +376,7 @@ async function staleChat(fx) {
   const initial = await fx.api(route(fx.a))
   const message = '沿用我的参考图起草'
   await page.type('#chat-message', message)
-  const latest = await fx.api(route(fx.a, '/plan'), 'PUT', {
+  const latest = await fx.putVersioned(route(fx.a, '/plan'), {
     ...initial.plan,
     name: '另一窗口刚更新',
   })
@@ -408,7 +408,7 @@ async function staleSuiteEstimate(fx) {
   const suite = route(fx.a, '/suite')
   const initial = await fx.api(route(fx.a))
   async function change(name, count) {
-    await fx.api(route(fx.a, '/plan'), 'PUT', {
+    await fx.putVersioned(route(fx.a, '/plan'), {
       ...initial.plan,
       name,
       character: '黄色小狗',
@@ -506,7 +506,7 @@ async function fillEditedDesign(fx) {
     const refresh = fx.hold('GET', route(fx.a))
     await p.click(tools, '自动补齐分镜')
     await refresh.entered()
-    await fx.api(designs, 'PUT', { '01': other })
+    await fx.putVersioned(designs, { '01': other })
     refresh.release()
     await p.wait(
       '起手提示冲突，清空的动作和未改的回环跟随最新值',
@@ -557,7 +557,7 @@ async function confirmEditedDesign(fx, scenario) {
     const beats = ['慢慢低头', '抬起爪子', '挥手示意', '回到原地']
     const baseline = { start: beats[0], action: '慢慢转身', peak: '竖起耳朵', loop: beats[3] }
     const other = { ...baseline, action: '跳过水坑', loop: '回到路边' }
-    if (scenario === 'conflict') await fx.api(designs, 'PUT', { '01': baseline })
+    if (scenario === 'conflict') await fx.putVersioned(designs, { '01': baseline })
     const p = await fx.tab(a)
     await p.click('.workflow-steps button', '静态表情')
     await p.click('.sticker-preview[aria-label^="01 "]')
@@ -571,7 +571,7 @@ async function confirmEditedDesign(fx, scenario) {
       () => document.querySelector('.modal-footer .primary')?.disabled === false,
     )
     if (scenario === 'conflict') {
-      await fx.api(designs, 'PUT', { '01': other })
+      await fx.putVersioned(designs, { '01': other })
       let mark = p.responses.length
       await confirm()
       await received(p, mark, designs, 409)
@@ -621,7 +621,7 @@ async function confirmEditedDesign(fx, scenario) {
       await confirm()
       await requote.entered()
       assert.equal(fx.get(a).plan.stickers[0].animation.action, beats[1])
-      await fx.api(designs, 'PUT', { '01': other })
+      await fx.putVersioned(designs, { '01': other })
       requote.release()
       await p.wait(
         '二次确认前展示其他窗口的分镜',

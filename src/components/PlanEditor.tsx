@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Check, ImagePlus, LoaderCircle, Save, Sparkles, X } from 'lucide-react'
-import type { Plan, Project } from '../types'
+import type { Plan, Project, StickerPlan } from '../types'
 import { DEFAULT_LABELS } from '../constants'
 import StickerCountPicker from './StickerCountPicker'
 import { api, ApiError } from '../api'
@@ -62,6 +62,19 @@ function TextStickerPreview({ stickers }: { stickers: Plan['stickers'] }) {
   )
 }
 
+// An entry the user or the planner has never touched can be dropped without asking.
+function isPristine(item: StickerPlan) {
+  const defaultPrompt = new RegExp(
+    `^表现「${item.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}」的情绪和动作(，适合日常聊天。)?$`,
+  )
+  return (
+    !item.animation &&
+    !item.wechatKeyword?.trim() &&
+    (item.caption === '' || item.caption === item.label) &&
+    (item.prompt === '' || defaultPrompt.test(item.prompt))
+  )
+}
+
 export default function PlanEditor({
   project,
   busy,
@@ -96,6 +109,7 @@ export default function PlanEditor({
   const saving = state.activity === 'finishing'
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
+  const [pendingCount, setPendingCount] = useState<number | null>(null)
   const wechatFields = useRef<HTMLDetailsElement>(null)
   const wechatName = draft.wechatName?.trim() || draft.name.trim()
   const titleError = wechatNameError(wechatName)
@@ -135,6 +149,12 @@ export default function PlanEditor({
       })
     }
     setDraft({ ...draft, count, stickers })
+  }
+  function requestCount(count: number) {
+    setPendingCount(null)
+    if (count === draft.count) return
+    if (draft.stickers.slice(count).some((item) => !isPristine(item))) setPendingCount(count)
+    else setCount(count)
   }
   async function save(revision: number) {
     setError('')
@@ -251,10 +271,32 @@ export default function PlanEditor({
               value={draft.count}
               onChange={(count) => {
                 setSaved(false)
-                setCount(count)
+                requestCount(count)
               }}
             />
             <small>支持 4–48 张；大套装建议分批生成。</small>
+            {pendingCount !== null && (
+              <div className="error-box" role="alert">
+                <p>
+                  改成 {pendingCount} 张会删除第 {draft.stickers[pendingCount]?.id}–
+                  {draft.stickers[draft.stickers.length - 1]?.id} 张已填写的内容，删除后无法恢复。
+                </p>
+                <div className="button-row">
+                  <button className="button small secondary" onClick={() => setPendingCount(null)}>
+                    保留 {draft.count} 张
+                  </button>
+                  <button
+                    className="button small danger"
+                    onClick={() => {
+                      setCount(pendingCount)
+                      setPendingCount(null)
+                    }}
+                  >
+                    删除并改成 {pendingCount} 张
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
           <label className="field">
             表情类型

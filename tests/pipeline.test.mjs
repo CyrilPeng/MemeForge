@@ -5,7 +5,7 @@ import sharp from 'sharp'
 import { defaultPlan, MATERIAL_SPECS } from '../server/specs.mjs'
 import { Store } from '../server/store.mjs'
 import { normalizeSticker, motionFrames, encodeGif } from '../server/images.mjs'
-import { confirmedJob, fixture, listen, json, readBody } from './helpers.mjs'
+import { confirmedJob, fixture, json, listen, putPlan, readBody } from './helpers.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
 import { characterPlan } from './sticker-fixtures.mjs'
 import { stickerDownloadName } from '../shared/sticker-download.mjs'
@@ -39,7 +39,7 @@ test('完整流程：规划、角色锁定、PNG、GIF、物料与 ZIP 均可导
   project = await request(`/projects/${id}/chat`, 'POST', { message: '一只爱摸鱼的柴犬，8 张表情' })
   assert.deepEqual(project.messages.at(-1).proposal, proposal)
   assert.equal(project.plan.character, '', 'AI 提案必须由用户应用后才改变清单')
-  project = await request(`/projects/${id}/plan`, 'PUT', proposal)
+  project = await putPlan(request, `/projects/${id}`, proposal)
   await request(`/projects/${id}/jobs`, 'POST', { kind: 'stickers' }, 400)
   const portraitJob = await confirmedJob(request, id, { kind: 'portrait' })
   project = (await waitJob(id, portraitJob.job.id)).project
@@ -139,10 +139,10 @@ test('版本与状态：修改角色使旧图失效；部分导出显式选择�
   assert.equal(project.stickers['01'].stale, false)
   const plan = structuredClone(project.plan)
   plan.stickers[0].caption = '收到啦'
-  project = await request(`/projects/${id}/plan`, 'PUT', plan)
+  project = await putPlan(request, `/projects/${id}`, plan)
   assert.equal(project.stickers['01'].stale, false, '修改字幕沿用原画')
   plan.stickers[0].prompt += '挥手'
-  project = await request(`/projects/${id}/plan`, 'PUT', plan)
+  project = await putPlan(request, `/projects/${id}`, plan)
   assert.equal(project.stickers['01'].stale, true)
   const check = await request(`/projects/${id}/export-check`)
   assert.equal(check.ready, false)
@@ -157,7 +157,7 @@ test('版本与状态：修改角色使旧图失效；部分导出显式选择�
   project = await request(`/projects/${id}/stickers/01/versions/${original.id}`, 'POST')
   assert.equal(project.stickers['01'].stale, true)
   plan.character += '，戴红色帽子'
-  project = await request(`/projects/${id}/plan`, 'PUT', plan)
+  project = await putPlan(request, `/projects/${id}`, plan)
   assert.equal(project.characterLocked, false)
   assert.ok(Object.values(project.stickers).every((state) => state.stale))
 })
@@ -184,7 +184,7 @@ test('密钥不回传、保留空输入、清除密钥与跨站访问限制', as
   const badPlan = defaultPlan(8)
   badPlan.stickers[1].label = badPlan.stickers[0].label
   const project = await request('/projects', 'POST', {}, 201)
-  await request(`/projects/${project.id}/plan`, 'PUT', badPlan, 400)
+  await putPlan(request, `/projects/${project.id}`, badPlan, 400)
 })
 
 test('本机网关允许空密钥并直连，远程生图仍需密钥', async (t) => {
@@ -205,7 +205,7 @@ test('本机网关允许空密钥并直连，远程生图仍需密钥', async (t
   assert.equal(probe.selectedModelFound, true)
   await request('/settings', 'PUT', { clearKeys: ['image'] })
   const { id } = await request('/projects', 'POST', { count: 8 }, 201)
-  await request('/projects/' + id + '/plan', 'PUT', characterPlan())
+  await putPlan(request, '/projects/' + id, characterPlan())
   const { job } = await confirmedJob(request, id, { kind: 'portrait' })
   const finished = await waitJob(id, job.id)
   assert.equal(finished.job.status, 'completed')
@@ -370,7 +370,7 @@ test('宫格模式一次调用可切出八张准确尺寸的独立表情', async
     json(response, { data: [{ b64_json: source.toString('base64') }] })
   })
   let project = await request('/projects', 'POST', { count: 8 }, 201)
-  project = await request(`/projects/${project.id}/plan`, 'PUT', characterPlan())
+  project = await putPlan(request, `/projects/${project.id}`, characterPlan())
   const settings = await request('/settings')
   await request('/settings', 'PUT', {
     ...settings,

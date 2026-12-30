@@ -5,7 +5,7 @@ import sharp from 'sharp'
 import { jobSchema } from '../server/schemas.mjs'
 import { animationSignature, rememberMaterial } from '../server/versions.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
-import { fixture, json, listen } from './helpers.mjs'
+import { fixture, json, listen, putDesigns, putPlan } from './helpers.mjs'
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
@@ -105,7 +105,7 @@ test('保存单张分镜只更新清单版本，更换当前动图、物料或�
   const quote = (parameters) => request(route + '/estimate', 'POST', parameters)
   const gif = { kind: 'gif', ids: [id], gifMode: 'storyboard' }
   const initial = await quote(gif)
-  await request(route + '/animation-designs', 'PUT', { [id]: { ...animation, action: '点头' } })
+  await putDesigns(request, route, { [id]: { ...animation, action: '点头' } })
   const saved = await quote(gif)
   assert.equal(project.stickers[id].gifStale, true)
   assert.equal(saved.planRevision, initial.planRevision + 1)
@@ -152,7 +152,7 @@ test('仅提供角色参考图时不允许无图定妆；有描述的降级调�
   await request(route + '/jobs', 'POST', { ...options, estimateId: blocked.estimateId }, 400)
   assert.equal(project.jobs.length, 0)
   assert.equal(calls.length, 0)
-  await request(route + '/plan', 'PUT', { ...project.plan, character: '围着绿围巾的小狗' })
+  await putPlan(request, route, { ...project.plan, character: '围着绿围巾的小狗' })
   const degraded = await estimate()
   assert.equal(degraded.referenceUnavailable, false)
   assert.match(degraded.referenceNotice, /只会发送文字描述/)

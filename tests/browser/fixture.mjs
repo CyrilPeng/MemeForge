@@ -260,7 +260,7 @@ export async function fixture({ browser, root }, name, defer) {
       chats.set(message, ticket)
       return ticket
     },
-    async api(route, method = 'GET', body) {
+    async api(route, method = 'GET', body, headers = {}) {
       assert.ok(route.startsWith('/api/'))
       const res = await fetch(origin + route, {
         method,
@@ -268,10 +268,19 @@ export async function fixture({ browser, root }, name, defer) {
         signal: AbortSignal.timeout(8000),
         ...(body === undefined
           ? {}
-          : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+          : {
+              headers: { 'Content-Type': 'application/json', ...headers },
+              body: JSON.stringify(body),
+            }),
       })
       assert.ok(res.ok, method + ' ' + route + ' → ' + res.status)
       return res.json()
+    },
+    // Manifest writes require the plan revision, exactly as the workspace client sends it.
+    // Read it from the store so a held request gate cannot block the write.
+    async putVersioned(route, body) {
+      const project = this.get({ id: route.split('/')[3] })
+      return this.api(route, 'PUT', body, { 'If-Match': `"${project.planRevision}"` })
     },
     check() {
       pages.forEach((p) => p.check())

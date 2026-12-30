@@ -14,7 +14,15 @@ import JSZip from 'jszip'
 import sharp from 'sharp'
 import { composeMaterial, normalizeWechatMaterial } from '../server/images.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
-import { confirmedJob, connectMockImage, fixture, json, listen, readBody } from './helpers.mjs'
+import {
+  confirmedJob,
+  connectMockImage,
+  fixture,
+  json,
+  listen,
+  putPlan,
+  readBody,
+} from './helpers.mjs'
 import { characterPlan } from './sticker-fixtures.mjs'
 
 test('横幅保留延伸到边缘的积雪，同时识别大面积纯白底', async () => {
@@ -88,7 +96,7 @@ test('微信模式将宫格与三项物料排在同一任务中，失败后可�
   const { request, waitJob, base, store } = await fixture(t)
   const project = await request('/projects', 'POST', { name: '西瓜喵寒假', count: 8 }, 201)
   const route = '/projects/' + project.id
-  await request(route + '/plan', 'PUT', { ...characterPlan(), name: '西瓜喵寒假' })
+  await putPlan(request, route, { ...characterPlan(), name: '西瓜喵寒假' })
   await connectMockImage(t, request)
   const portrait = await confirmedJob(request, project.id, { kind: 'portrait' })
   await waitJob(project.id, portrait.job.id)
@@ -359,7 +367,7 @@ test('新建的纯文字微信专辑随整套表情生成必备物料，无须�
   const { request, waitJob } = await fixture(t)
   const project = await request('/projects', 'POST', { count: 8, wechatMode: true }, 201)
   const route = '/projects/' + project.id
-  await request(route + '/plan', 'PUT', { ...project.plan, textMode: 'text-only' })
+  await putPlan(request, route, { ...project.plan, textMode: 'text-only' })
   const { job } = await request(route + '/jobs', 'POST', { kind: 'stickers' }, 202)
   const done = await waitJob(project.id, job.id)
   assert.equal(done.job.status, 'completed', JSON.stringify(done.job.items))
@@ -381,7 +389,7 @@ test('新建的纯文字微信专辑随整套表情生成必备物料，无须�
     201,
   )
   const selectedRoute = '/projects/' + selected.id
-  await request(selectedRoute + '/plan', 'PUT', { ...selected.plan, textMode: 'text-only' })
+  await putPlan(request, selectedRoute, { ...selected.plan, textMode: 'text-only' })
   const { job: withGuide } = await request(
     selectedRoute + '/jobs',
     'POST',
@@ -472,7 +480,7 @@ test('改名改介绍后微信物料保持有效；清单或定妆变化后过�
   assert.deepEqual(await pending(), [])
 
   // 改名与改介绍不再作废任何微信物料。
-  const renamed = await request(route + '/plan', 'PUT', {
+  const renamed = await putPlan(request, route, {
     ...project.plan,
     name: '西瓜喵寒假',
     introduction: '雪夜滑冰',
@@ -483,7 +491,7 @@ test('改名改介绍后微信物料保持有效；清单或定妆变化后过�
     assert.equal(renamed.materials[id].stale, false)
 
   // 角色变化仍然使全部微信物料过期，预检文案区分缺失与过期。
-  await request(route + '/plan', 'PUT', { ...renamed.plan, character: '一只戴围巾的橘猫' })
+  await putPlan(request, route, { ...renamed.plan, character: '一只戴围巾的橘猫' })
   assert.deepEqual(await pending(), ['banner', 'cover', 'icon', 'thanks-guide', 'thanks'])
   const stale = await check()
   assert.equal(stale.ready, false)

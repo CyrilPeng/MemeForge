@@ -173,3 +173,14 @@ test('导入与现有作品同名时追加后缀，名称仍满足清单上限�
   )
   assert.equal(imported.materialVersions.banner[0].signature, imported.materials.banner.signature)
 })
+
+test('不带清单版本的保存被拒绝，避免旧页面静默覆盖清单和分镜', async (t) => {
+  const { request } = await fixture(t)
+  const project = await request('/projects', 'POST', { name: '版本', count: 8 }, 201)
+  const route = '/projects/' + project.id
+  const plan = await request(route + '/plan', 'PUT', { ...project.plan, name: '无版本' }, 428)
+  assert.equal(plan.code, 'revision_required')
+  const designs = await request(route + '/animation-designs', 'PUT', {}, 428)
+  assert.equal(designs.code, 'revision_required')
+  assert.equal((await request(route)).plan.name, '版本')
+})

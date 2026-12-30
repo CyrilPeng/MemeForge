@@ -267,7 +267,14 @@ export function registerProjects(app, context) {
     const project = store.getProject(request.params.id)
     await editProject(project, async () => {
       const revision = request.get('if-match')
-      if (revision !== undefined && revision !== `"${project.planRevision}"`)
+      // An unversioned write could silently replace a newer manifest and invalidate every asset.
+      if (revision === undefined)
+        return response.status(428).json({
+          code: 'revision_required',
+          error: '请带上清单版本（If-Match）后再保存。',
+          project,
+        })
+      if (revision !== `"${project.planRevision}"`)
         return response.status(409).json({ error: '清单已有更新，请选择要保留的版本。', project })
       response.json(
         await store.applyPlan(project, planSchema.parse(request.body), {
@@ -332,7 +339,13 @@ export function registerProjects(app, context) {
     const project = store.getProject(request.params.id)
     await editProject(project, async () => {
       const revision = request.get('if-match')
-      if (revision !== undefined && revision !== `"${project.planRevision}"`)
+      if (revision === undefined)
+        return response.status(428).json({
+          code: 'revision_required',
+          error: '请带上清单版本（If-Match）后再保存分镜。',
+          project,
+        })
+      if (revision !== `"${project.planRevision}"`)
         return response.status(409).json({
           code: 'plan_changed',
           error: '清单已在其他窗口更新，请核对分镜后重试。',

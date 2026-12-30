@@ -4,7 +4,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import { AdaptiveQueue } from '../server/adaptive-queue.mjs'
 import { chatContent, generateImage } from '../server/providers.mjs'
 import { initialSettings } from '../server/schemas.mjs'
-import { fixture, json, listen, readBody } from './helpers.mjs'
+import { fixture, json, listen, putPlan, readBody } from './helpers.mjs'
 import { characterPlan } from './sticker-fixtures.mjs'
 
 function queue(options) {
@@ -266,7 +266,7 @@ test('整套定妆在 429 等待中可取消，不消耗已报价的重试', { t
   const { store, request, runner, waitJob } = await fixture(t)
   const project = await store.createProject({ count: 8 })
   const route = '/projects/' + project.id
-  await request(route + '/plan', 'PUT', characterPlan(8))
+  await putPlan(request, route, characterPlan(8))
   let calls = 0
   const baseUrl = await listen(t, async (incoming, response) => {
     await readBody(incoming)
@@ -320,7 +320,7 @@ test(
     const modelRoute = '/projects/' + model.id
     const localRoute = '/projects/' + local.id + '/jobs'
     const queuedRoute = '/projects/' + queued.id + '/jobs'
-    await request(modelRoute + '/plan', 'PUT', characterPlan(8))
+    await putPlan(request, modelRoute, characterPlan(8))
     await request('/settings', 'PUT', { image: { baseUrl: 'http://127.0.0.1:9999' } })
     const started = Promise.withResolvers()
     const release = Promise.withResolvers()

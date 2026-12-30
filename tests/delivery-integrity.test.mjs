@@ -3,7 +3,7 @@ import test from 'node:test'
 import JSZip from 'jszip'
 import sharp from 'sharp'
 import { Store } from '../server/store.mjs'
-import { fixture } from './helpers.mjs'
+import { fixture, putPlan } from './helpers.mjs'
 
 const required = ['banner', 'cover', 'icon']
 const upload = (base, bytes) =>
@@ -104,14 +104,14 @@ test('普通物料不会随专辑开关或 ZIP 往返升级；无来源的旧图
   const cold = await new Store(store.directory, { env: {} }).initialize()
   assert.equal(cold.getProject(recovered.id).materialVersions.cover[0].materialSource, 'wechat')
   // 改名与改介绍不再使已确认的微信物料过期。
-  const renamed = await request(where(recovered.id) + '/plan', 'PUT', {
+  const renamed = await putPlan(request, where(recovered.id), {
     ...recovered.plan,
     name: '换了名字',
     introduction: '新年拜年',
   })
   assert.deepEqual(await pending(recovered.id), [])
   // 改前六项清单仍然会过期，并可在上架物料里确认沿用。
-  await request(where(recovered.id) + '/plan', 'PUT', {
+  await putPlan(request, where(recovered.id), {
     ...renamed.plan,
     stickers: renamed.plan.stickers.map((item, index) =>
       index === 0 ? { ...item, prompt: item.prompt + '，戴上圣诞帽' } : item,

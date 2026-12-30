@@ -6,7 +6,17 @@ import { defaultPlan } from '../server/specs.mjs'
 import { normalizeSticker, normalizeStoryboard } from '../server/images.mjs'
 import { dogSvg } from '../shared/sticker-illustration.mjs'
 import { storyboardSheet } from './sticker-fixtures.mjs'
-import { confirmedJob, connectMockImage, fixture, json, listen, readBody } from './helpers.mjs'
+import {
+  confirmedJob,
+  connectMockImage,
+  fixture,
+  json,
+  listen,
+  putDesigns,
+  putPlan,
+  quotedQuickGifPreview,
+  readBody,
+} from './helpers.mjs'
 import { characterPlan } from './sticker-fixtures.mjs'
 
 const dataUrl = (png) => 'data:image/png;base64,' + png.toString('base64')
@@ -52,7 +62,7 @@ test('批量动作保留已完成的草稿，重试只调用仍缺少的表情',
   const retried = await request(route, 'POST', { ids })
   assert.equal(Object.keys(retried).length, 16)
   assert.deepEqual(calls, [ids.slice(0, 8), ids.slice(8), ['09']])
-  const committed = await request(route, 'PUT', retried)
+  const committed = await putDesigns(request, projectPath(project), retried)
   assert.deepEqual(committed.animationDrafts, {})
   assert.ok(committed.plan.stickers.every(({ animation }) => animation))
 })
@@ -116,7 +126,7 @@ test('纯文字预览保留长文案末尾，并支持无定妆的微信动态�
   const plan = { ...project.plan, textMode: 'text-only', character: '' }
   plan.stickers[0].caption = 'MEET ME AT PLATFORM 1234'
   plan.stickers[1].caption = 'MEET ME AT PLATFORM 5678'
-  await request(where + '/plan', 'PUT', plan)
+  await putPlan(request, where, plan)
   const preview = await request('/text-sticker-preview', 'POST', {
     caption: plan.stickers[0].caption,
   })
@@ -207,7 +217,7 @@ test('每张动作分镜可单独设计、保存、生成和更新', async (t) =
   const drafts = await request(route + '/animation-designs', 'POST', { ids: ['01', '02'] })
   assert.deepEqual(drafts, designs)
   assert.equal((await request(route)).plan.stickers[0].animation, undefined)
-  project = await request(route + '/animation-designs', 'PUT', drafts)
+  project = await putDesigns(request, route, drafts)
   assert.deepEqual(project.plan.stickers[0].animation, designs['01'])
   assert.deepEqual(project.plan.stickers[1].animation, designs['02'])
   const rendered = await completeJob(request, waitJob, project, {
@@ -225,14 +235,14 @@ test('每张动作分镜可单独设计、保存、生成和更新', async (t) =
     (await sharp(await store.readAsset(project.id, animated), { animated: true }).metadata()).delay,
     [260, 150, 200, 150],
   )
-  project = await request(route + '/animation-designs', 'PUT', {
+  project = await putDesigns(request, route, {
     '01': { ...designs['01'], peak: '爪尖出现一颗星' },
   })
   assert.equal(project.stickers['01'].png.id, originalPng)
   assert.equal(project.stickers['01'].gifStale, true)
   assert.equal(project.stickers['02'].gifStale, false)
   assert.equal(project.stickers['01'].stale, false)
-  const restored = await request(route + '/animation-designs', 'PUT', { '01': designs['01'] })
+  const restored = await putDesigns(request, route, { '01': designs['01'] })
   assert.equal(restored.stickers['01'].gif.id, animated.id)
   assert.equal(restored.stickers['01'].gifStale, false)
 })
@@ -498,7 +508,7 @@ test('质检识别空白原图、宫格切边和重复，修图可以重新提�
   )
   let project = await request('/projects', 'POST', { count: 8 }, 201)
   const where = projectPath(project)
-  project = await request(where + '/plan', 'PUT', characterPlan())
+  project = await putPlan(request, where, characterPlan())
   await connectMockImage(t, request)
   await completeJob(request, waitJob, project, { kind: 'portrait' })
   project = await request(where + '/lock', 'POST', {})

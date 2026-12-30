@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import JSZip from 'jszip'
-import { fixture } from './helpers.mjs'
+import { fixture, putPlan } from './helpers.mjs'
 
 test('素材 ZIP 导入可恢复原图片，并保留完整工程备份所需的素材', async (t) => {
   const { base, request, waitJob, store } = await fixture(t)
@@ -13,7 +13,7 @@ test('素材 ZIP 导入可恢复原图片，并保留完整工程备份所需的
   )
   const route = '/projects/' + source.id
   const plan = { ...source.plan, textMode: 'text-only', introduction: '表情备份测试' }
-  await request(route + '/plan', 'PUT', plan)
+  await putPlan(request, route, plan)
   const parameters = { kind: 'stickers' }
   const { estimateId } = await request(route + '/estimate', 'POST', parameters)
   const generated = await request(route + '/jobs', 'POST', { ...parameters, estimateId }, 202)
