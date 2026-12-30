@@ -45,7 +45,21 @@ a {
 }
 button:disabled {
   cursor: not-allowed;
-  opacity: 0.46;
+}
+.button:disabled,
+.button.primary:disabled,
+.button.secondary:disabled,
+.button.danger:disabled,
+.icon-button:disabled {
+  background: var(--disabled-bg);
+  border-color: var(--disabled-border);
+  color: var(--disabled-text);
+  box-shadow: none;
+  opacity: 1;
+}
+.text-button:disabled {
+  color: var(--disabled-text);
+  opacity: 1;
 }
 button:active:not(:disabled) {
   filter: brightness(0.97);
@@ -127,7 +141,7 @@ select:focus-visible {
   top: 12px;
 }
 .eyebrow {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 650;
   color: var(--primary);
   letter-spacing: 1.5px;
@@ -289,7 +303,7 @@ select:focus-visible {
 }
 .brand small {
   display: block;
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 2px;
   font-weight: 600;
   color: var(--muted);
@@ -312,7 +326,7 @@ select:focus-visible {
   background: var(--primary-hover);
 }
 .nav-caption {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
   padding: 0 12px;
   margin-bottom: 9px;
@@ -350,7 +364,7 @@ select:focus-visible {
   margin-left: auto;
 }
 .nav-count {
-  font-size: 10px;
+  font-size: 11px;
   margin-left: auto;
   background: var(--soft-surface);
   padding: 1px 5px;
@@ -414,7 +428,7 @@ select:focus-visible {
 }
 .recent-projects small {
   display: block;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 400;
 }
 .sidebar-bottom {
@@ -461,7 +475,7 @@ select:focus-visible {
 }
 .local-profile small {
   display: block;
-  font-size: 9px;
+  font-size: 11px;
   margin-top: 4px;
 }
 .local-profile > svg {
@@ -497,7 +511,7 @@ select:focus-visible {
   display: flex;
   gap: 19px;
   align-items: center;
-  font-size: 10px;
+  font-size: 11px;
 }
 .model-status {
   display: flex;
@@ -508,7 +522,7 @@ select:focus-visible {
   border: 1px solid #dfeae1;
   border-radius: 20px;
   padding: 5px 10px;
-  font-size: 10px;
+  font-size: 11px;
   min-height: 30px;
 }
 .model-status.unconfigured {
@@ -550,7 +564,7 @@ select:focus-visible {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
   margin-bottom: 8px;
 }
@@ -577,7 +591,7 @@ select:focus-visible {
   color: var(--primary);
   border: 1px solid #dfeadf;
   border-radius: 5px;
-  font-size: 9px;
+  font-size: 11px;
   padding: 2px 6px;
   white-space: nowrap;
 }
@@ -643,7 +657,7 @@ select:focus-visible {
   border-radius: 50%;
   border: 1px solid var(--border-strong);
   background: var(--surface);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
 }
 .workflow-steps > button.active {
@@ -663,14 +677,14 @@ select:focus-visible {
 }
 .step-chevron {
   margin-left: 6px;
-  color: #aeb8aa;
+  color: #7d8a7d;
 }
 .app-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 12px 30px 22px;
-  font-size: 9px;
+  font-size: 11px;
   color: var(--muted);
   gap: 10px;
 }
@@ -718,7 +732,7 @@ select:focus-visible {
   gap: 9px;
 }
 .gallery-heading h2 > span {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
   padding: 2px 7px;
   background: #eaf0e6;
@@ -729,7 +743,7 @@ select:focus-visible {
   white-space: nowrap;
 }
 .gallery-heading p {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
   margin-top: 6px;
 }
@@ -761,7 +775,7 @@ select:focus-visible {
   white-space: nowrap;
 }
 .gallery-filters > button > span {
-  font-size: 9px;
+  font-size: 11px;
   padding: 0 4px;
   background: #ffffffba;
   border-radius: 3px;
@@ -778,7 +792,7 @@ select:focus-visible {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 9px;
+  font-size: 11px;
   color: var(--muted);
 }
 .background-options {
@@ -893,8 +907,8 @@ select:focus-visible {
   position: absolute;
   top: 10px;
   left: 11px;
-  color: #718169;
-  font-size: 9px;
+  color: var(--text-subtle);
+  font-size: 11px;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
 }
@@ -912,7 +926,7 @@ select:focus-visible {
   background: #efe7c9;
   border: 1px solid #e8dcac;
   color: #766326;
-  font-size: 8px;
+  font-size: 11px;
   font-weight: 650;
   line-height: 1.5;
   padding: 1px 5px;
@@ -949,7 +963,7 @@ select:focus-visible {
   font-weight: 550;
 }
 .sticker-card-bottom > span {
-  font-size: 8px;
+  font-size: 11px;
   color: var(--muted);
   margin-left: auto;
   white-space: nowrap;
@@ -957,13 +971,14 @@ select:focus-visible {
 .sticker-card-bottom > .icon-button {
   width: 24px;
   height: 24px;
-  color: #87917e;
+  color: var(--muted);
   border: 1px solid var(--border);
   border-radius: 5px;
-  opacity: 0.65;
 }
-.sticker-card:hover .sticker-card-bottom > .icon-button {
-  opacity: 1;
+.sticker-card:hover .sticker-card-bottom > .icon-button,
+.sticker-card-bottom > .icon-button:focus-visible {
+  color: var(--primary);
+  border-color: var(--border-strong);
 }
 .sticker-empty {
   height: 100%;
@@ -972,16 +987,16 @@ select:focus-visible {
   justify-content: center;
   flex-direction: column;
   gap: 9px;
-  color: #99a48e;
+  color: var(--text-subtle);
 }
 .sticker-empty small {
-  font-size: 10px;
+  font-size: 11px;
 }
 .stale-tag {
   position: absolute;
   bottom: 8px;
   left: 8px;
-  font-size: 9px;
+  font-size: 11px;
   padding: 3px 6px;
   border-radius: 4px;
   background: #fff3dd;
@@ -999,7 +1014,7 @@ select:focus-visible {
   color: var(--primary);
 }
 .generating-overlay small {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--primary);
 }
 .gallery-footnote {
@@ -1008,7 +1023,7 @@ select:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-size: 9px;
+  font-size: 11px;
   color: var(--muted);
 }
 .gallery-footnote > span {
@@ -1044,7 +1059,7 @@ select:focus-visible {
 }
 .next-step-card p,
 .export-nudge p {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
   margin-top: 4px;
 }
@@ -1052,7 +1067,7 @@ select:focus-visible {
 .export-nudge > .button {
   margin-left: auto;
   min-height: 33px;
-  font-size: 10px;
+  font-size: 11px;
   padding: 6px 9px;
 }
 .no-gif-state {
@@ -1104,11 +1119,11 @@ select:focus-visible {
 }
 .active-job small {
   display: block;
-  font-size: 10px;
+  font-size: 11px;
   margin: 3px 0 6px;
 }
 .active-job progress {
-  height: 4px;
+  height: 8px;
   width: 100%;
   accent-color: var(--primary);
 }
@@ -1186,7 +1201,7 @@ select:focus-visible {
   align-items: center;
   gap: 5px;
   margin-top: 3px;
-  font-size: 9px;
+  font-size: 11px;
   color: var(--muted);
 }
 .chat-header > div > span > i {
@@ -1196,7 +1211,7 @@ select:focus-visible {
   background: var(--primary);
 }
 .ai-label {
-  font-size: 9px;
+  font-size: 11px;
   color: var(--muted);
   border: 1px solid var(--border);
   padding: 1px 4px;
@@ -1232,7 +1247,7 @@ select:focus-visible {
   font-weight: 600;
 }
 .chat-welcome p {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
   line-height: 1.9;
   margin-top: 8px;
@@ -1241,7 +1256,7 @@ select:focus-visible {
   margin: 0 2px 22px;
 }
 .idea-buttons > span {
-  font-size: 9px;
+  font-size: 11px;
   color: var(--muted);
   display: block;
   margin-bottom: 9px;
@@ -1255,7 +1270,7 @@ select:focus-visible {
   background: #f9faf5;
   border-radius: 8px;
   padding: 9px 10px;
-  font-size: 10px;
+  font-size: 11px;
   width: 100%;
   text-align: left;
   margin-bottom: 7px;
@@ -1325,7 +1340,7 @@ select:focus-visible {
 .message-note {
   display: block;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 11px;
   line-height: 1.7;
   margin: 6px 2px 0;
 }
@@ -1340,7 +1355,7 @@ select:focus-visible {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 9px;
+  font-size: 11px;
   color: var(--primary);
   margin-bottom: 6px;
 }
@@ -1350,7 +1365,7 @@ select:focus-visible {
 }
 .proposal-card > small {
   display: block;
-  font-size: 9px;
+  font-size: 11px;
   margin-top: 4px;
 }
 .proposal-labels {
@@ -1360,14 +1375,14 @@ select:focus-visible {
   margin: 11px 0;
 }
 .proposal-labels > span {
-  font-size: 9px;
+  font-size: 11px;
   background: #f1f4ea;
   border-radius: 4px;
   padding: 2px 5px;
-  color: #687c5a;
+  color: var(--text-subtle);
 }
 .proposal-card .button {
-  font-size: 10px;
+  font-size: 11px;
   min-height: 30px;
 }
 .thinking {
@@ -1390,7 +1405,7 @@ select:focus-visible {
   animation-delay: 0.4s;
 }
 .thinking small {
-  font-size: 10px;
+  font-size: 11px;
   margin-left: 4px;
 }
 @keyframes think {
@@ -1408,7 +1423,7 @@ select:focus-visible {
   align-items: center;
   gap: 4px;
   min-height: 26px;
-  font-size: 9px;
+  font-size: 11px;
   color: var(--muted);
   background: #fff;
   border: 1px solid var(--border);
@@ -1437,7 +1452,7 @@ select:focus-visible {
   padding: 0 3px;
 }
 .chat-compose > textarea::placeholder {
-  color: #7d8975;
+  color: var(--text-subtle);
 }
 .compose-controls {
   display: flex;
@@ -1446,7 +1461,7 @@ select:focus-visible {
   margin-top: 4px;
 }
 .compose-controls > span {
-  font-size: 8px;
+  font-size: 11px;
   color: var(--muted);
   white-space: nowrap;
 }
@@ -1480,7 +1495,7 @@ select:focus-visible {
   background: var(--primary-hover);
 }
 .chat-footer {
-  font-size: 8px;
+  font-size: 11px;
   text-align: center;
   color: var(--muted);
   margin: 9px 7px 12px;
@@ -1545,7 +1560,7 @@ select:focus-visible {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
 }
 .field {
@@ -1577,7 +1592,7 @@ select:focus-visible {
   line-height: 1.8;
 }
 .field > small {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
   line-height: 1.6;
 }
@@ -1590,7 +1605,7 @@ select:focus-visible {
   position: absolute;
   right: 0;
   top: 0;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
 }
 .field-counter {
@@ -1818,6 +1833,30 @@ select:focus-visible {
 .sticker-download-preview > button {
   min-height: 36px;
 }
+input:disabled,
+textarea:disabled,
+select:disabled {
+  background: var(--disabled-bg);
+  color: var(--disabled-text);
+  border-color: var(--disabled-border);
+  opacity: 1;
+  cursor: not-allowed;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-subtle);
+  opacity: 1;
+}
+.chat-compose:focus-within,
+.search-input:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px #197a6026;
+}
+.sticker-card:focus-within,
+.material-card:focus-within {
+  outline: 3px solid var(--primary);
+  outline-offset: 2px;
+}
 @media (max-width: 520px) {
   .wechat-keyword-fields,
   .export-caption-settings {
@@ -1861,7 +1900,7 @@ select:focus-visible {
   }
 }
 .optional {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
 }
 .checkbox-label {
@@ -1879,7 +1918,7 @@ select:focus-visible {
   margin: 0;
 }
 .checkbox-label.mini {
-  font-size: 10px;
+  font-size: 11px;
   margin: -7px 0 12px;
 }
 .check-list {
@@ -1926,7 +1965,7 @@ select:focus-visible {
   border: 1px solid var(--border);
   border-radius: 9px;
   padding: 11px 13px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
   margin-top: 17px;
 }
@@ -1970,7 +2009,7 @@ select:focus-visible {
 .mode-switch small {
   display: block;
   margin-top: 3px;
-  font-size: 10px;
+  font-size: 11px;
 }
 .mode-switch input {
   width: 32px;
@@ -2014,7 +2053,7 @@ select:focus-visible {
 .provider-card header small {
   display: block;
   margin-top: 4px;
-  font-size: 10px;
+  font-size: 11px;
 }
 .key-input {
   position: relative;
@@ -2029,7 +2068,7 @@ select:focus-visible {
   display: flex;
   align-items: center;
   gap: 3px;
-  font-size: 9px;
+  font-size: 11px;
   color: var(--primary);
 }
 .advanced-settings {
@@ -2102,7 +2141,7 @@ select:focus-visible {
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 10px;
+  font-size: 11px;
   padding: 3px 7px;
   background: var(--primary-light);
   color: var(--primary);
@@ -2123,12 +2162,12 @@ select:focus-visible {
   font-size: 12px;
 }
 .estimate-box span {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
   margin-left: auto;
 }
 .estimate-box p {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
   line-height: 1.8;
   margin-top: 8px;
@@ -2173,7 +2212,7 @@ select:focus-visible {
   flex-direction: column;
   gap: 13px;
   align-items: center;
-  color: #8b9a82;
+  color: var(--text-subtle);
 }
 .detail-meta {
   display: flex;
@@ -2242,16 +2281,16 @@ select:focus-visible {
   border: 1px solid var(--border);
   border-radius: 5px;
   background: #fff;
-  color: var(--ink);
+  color: var(--text);
   font-size: 12px;
   text-align: center;
 }
 .custom-count-field input[aria-invalid='true'] {
-  border-color: var(--danger, #b5493d);
+  border-color: var(--error);
 }
 .custom-count-field small {
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 .detail-prompt {
   padding: 10px 12px;
@@ -2261,7 +2300,7 @@ select:focus-visible {
   margin: 16px 0;
 }
 .detail-prompt > span {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
 }
 .detail-prompt > p {
@@ -2342,7 +2381,7 @@ select:focus-visible {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 7px;
-  font-size: 9px;
+  font-size: 11px;
 }
 .version-list > button > img {
   width: 64px;
@@ -2560,7 +2599,7 @@ select:focus-visible {
   font-size: 13px;
 }
 .section-heading.compact p {
-  font-size: 10px;
+  font-size: 11px;
 }
 .section-heading > .button {
   font-size: 11px;
@@ -2594,14 +2633,14 @@ select:focus-visible {
   min-height: 95px;
   width: 115px;
   background: #f7f9f1;
-  color: #708566;
+  color: var(--text-subtle);
   gap: 3px;
 }
 .upload-reference > span {
-  font-size: 10px;
+  font-size: 11px;
 }
 .upload-reference > small {
-  font-size: 8px;
+  font-size: 11px;
 }
 .reference-thumb {
   height: 85px;
@@ -2628,7 +2667,7 @@ select:focus-visible {
   border: 1px solid var(--border);
 }
 .reference-note {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
   line-height: 1.9;
   margin-left: 4px;
@@ -2650,7 +2689,7 @@ select:focus-visible {
   min-width: 0;
 }
 .label-editor-head {
-  font-size: 9px;
+  font-size: 11px;
   color: var(--muted);
   background: #f0f4ea;
   line-height: 1.5;
@@ -2659,7 +2698,7 @@ select:focus-visible {
   border-top: 1px solid var(--border);
 }
 .label-editor-row > span {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -2670,7 +2709,7 @@ select:focus-visible {
   border-radius: 5px;
   padding: 5px 7px;
   background: #fbfcf7;
-  font-size: 10px;
+  font-size: 12px;
   min-height: 30px;
   color: var(--text);
 }
@@ -2682,7 +2721,7 @@ select:focus-visible {
   border-top: 1px solid var(--border);
 }
 .plan-footer > small {
-  font-size: 10px;
+  font-size: 11px;
 }
 .plan-footer > .button-row {
   margin-left: auto;
@@ -2722,7 +2761,7 @@ select:focus-visible {
   border: 1px solid #d5e4cc;
   color: var(--primary);
   padding: 3px 7px;
-  font-size: 9px;
+  font-size: 11px;
   border-radius: 5px;
   display: flex;
   align-items: center;
@@ -2736,7 +2775,7 @@ select:focus-visible {
   margin: 16px 0 8px;
 }
 .portrait-description dt {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
   margin-bottom: 4px;
 }
@@ -2759,7 +2798,7 @@ select:focus-visible {
   justify-content: center;
   flex-direction: column;
   gap: 15px;
-  color: #849378;
+  color: var(--text-subtle);
 }
 .empty-portrait > span {
   font-size: 11px;
@@ -2777,7 +2816,7 @@ select:focus-visible {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
 }
 .portrait-history h3 {
@@ -2810,7 +2849,7 @@ select:focus-visible {
   object-fit: contain;
 }
 .portrait-version-list > button > span {
-  font-size: 9px;
+  font-size: 11px;
   display: block;
   margin-top: 5px;
 }
@@ -2906,7 +2945,7 @@ select:focus-visible {
   color: var(--muted);
 }
 .material-card-info span {
-  font-size: 9px;
+  font-size: 11px;
   color: var(--muted);
 }
 .material-dot {
@@ -2933,7 +2972,7 @@ select:focus-visible {
   padding: 5px 10px 12px;
 }
 .material-actions .button {
-  font-size: 10px;
+  font-size: 11px;
   padding: 4px 7px;
   min-height: 28px;
 }
@@ -2942,10 +2981,10 @@ select:focus-visible {
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  color: #96a58b;
+  color: var(--text-subtle);
 }
 .material-placeholder > span {
-  font-size: 10px;
+  font-size: 11px;
 }
 .full-view {
   min-height: calc(100dvh - 130px);
@@ -2981,7 +3020,7 @@ select:focus-visible {
   align-items: center;
 }
 .library-toolbar h2 > span {
-  font-size: 10px;
+  font-size: 11px;
   padding: 2px 6px;
   border-radius: 5px;
   background: #e9eee3;
@@ -3111,11 +3150,11 @@ select:focus-visible {
   background: #f1f4e8;
 }
 .danger-text {
-  color: #9a322d;
+  color: var(--error);
 }
 .button.danger {
-  background: #a83630;
-  border-color: #a83630;
+  background: var(--error);
+  border-color: var(--error);
   color: #fff;
 }
 .trash-card-content .button-row,
@@ -3224,7 +3263,7 @@ select:focus-visible {
   background: #fff8e7;
   border: 1px solid #ebe1c0;
   border-radius: 5px;
-  font-size: 9px;
+  font-size: 11px;
   color: #7a6b40;
 }
 .project-card > div:last-child:not(.project-cover) {
@@ -3234,7 +3273,7 @@ select:focus-visible {
   font-size: 14px;
 }
 .project-card p {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted);
   margin-top: 7px;
 }
@@ -3302,7 +3341,7 @@ select:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 .activity-stats small {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 400;
 }
 .activity-section {
@@ -3323,7 +3362,7 @@ select:focus-visible {
   flex-direction: column;
   gap: 15px;
   align-items: center;
-  color: #91a086;
+  color: var(--text-subtle);
 }
 .empty-activity p {
   font-size: 12px;
@@ -3358,11 +3397,11 @@ select:focus-visible {
 }
 .job-record > summary small {
   display: block;
-  font-size: 10px;
+  font-size: 11px;
   margin-top: 3px;
 }
 .job-status {
-  font-size: 10px;
+  font-size: 11px;
   margin-left: auto;
   padding: 3px 8px;
   white-space: nowrap;
@@ -3396,7 +3435,7 @@ select:focus-visible {
 .job-record-items small {
   display: block;
   max-width: 650px;
-  font-size: 10px;
+  font-size: 11px;
   margin-top: 4px;
   overflow-wrap: anywhere;
 }
@@ -3419,7 +3458,7 @@ select:focus-visible {
   text-align: left;
 }
 .usage-table th {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--muted);
   background: #f6f8f1;
@@ -3435,7 +3474,7 @@ select:focus-visible {
 }
 .usage-table td > small {
   display: block;
-  font-size: 9px;
+  font-size: 11px;
   margin-top: 3px;
 }
 
@@ -3450,7 +3489,7 @@ select:focus-visible {
     font-size: 13px;
   }
   .sticker-card-bottom > span {
-    font-size: 10px;
+    font-size: 11px;
   }
   .sticker-preview {
     padding: 28px 20px 15px;
@@ -3490,7 +3529,7 @@ select:focus-visible {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .workflow-steps > button {
-    font-size: 10px;
+    font-size: 11px;
     gap: 5px;
   }
   .step-chevron {
@@ -3507,28 +3546,28 @@ select:focus-visible {
     gap: 4px;
   }
   .gallery-filters > button {
-    font-size: 10px;
+    font-size: 11px;
     padding: 5px;
   }
   .gallery-heading h2 {
     font-size: 15px;
   }
   .gallery-heading > .button {
-    font-size: 10px;
+    font-size: 11px;
     padding: 6px 8px;
   }
   .gallery-heading p {
-    font-size: 10px;
+    font-size: 11px;
   }
   .next-step-card {
     padding: 13px;
     gap: 9px;
   }
   .next-step-card > .button {
-    font-size: 9px;
+    font-size: 11px;
   }
   .next-step-card p {
-    font-size: 9px;
+    font-size: 11px;
   }
   .next-step-card h3 {
     font-size: 11px;
@@ -3543,7 +3582,7 @@ select:focus-visible {
     font-size: 15px;
   }
   .material-actions .button {
-    font-size: 9px;
+    font-size: 11px;
     padding: 4px 6px;
   }
   .materials-grid {
@@ -3589,7 +3628,7 @@ select:focus-visible {
     height: 33px;
   }
   .brand small {
-    font-size: 7px;
+    font-size: 11px;
     letter-spacing: 1.5px;
   }
   .sidebar nav > button {
@@ -3607,7 +3646,7 @@ select:focus-visible {
     gap: 6px;
   }
   .workspace-actions .button {
-    font-size: 10px;
+    font-size: 11px;
     padding: 6px 9px;
   }
   .sticker-grid {
@@ -3625,7 +3664,7 @@ select:focus-visible {
     flex-direction: column;
     gap: 6px;
     flex: 1;
-    font-size: 9px;
+    font-size: 11px;
   }
   .step-chevron {
     display: none;
@@ -3635,7 +3674,7 @@ select:focus-visible {
     margin-bottom: 20px;
   }
   .sticker-card-bottom > span {
-    font-size: 8px;
+    font-size: 11px;
   }
   .sticker-card-bottom {
     padding: 7px 8px;
@@ -3658,7 +3697,7 @@ select:focus-visible {
     margin: 6px 10px 0;
   }
   .compose-controls > span {
-    font-size: 7px;
+    font-size: 11px;
   }
   .gallery-footnote {
     flex-direction: column;
@@ -3698,7 +3737,7 @@ select:focus-visible {
   }
   .label-editor-row > input {
     padding: 4px;
-    font-size: 9px;
+    font-size: 12px;
   }
   .library-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3753,10 +3792,10 @@ select:focus-visible {
     font-size: 14px;
   }
   .compose-controls > span {
-    font-size: 10px;
+    font-size: 11px;
   }
   .chat-footer {
-    font-size: 10px;
+    font-size: 11px;
   }
   .idea-buttons > button {
     font-size: 12px;
@@ -3781,7 +3820,7 @@ select:focus-visible {
   }
   .workflow-steps > button {
     flex-direction: row;
-    font-size: 10px;
+    font-size: 11px;
   }
   .gallery-filters > button {
     font-size: 11px;
@@ -3800,7 +3839,7 @@ select:focus-visible {
     padding: 8px 11px;
   }
   .label-editor-row > input {
-    font-size: 11px;
+    font-size: 12px;
     padding: 6px;
   }
   .next-step-card {
@@ -3862,7 +3901,7 @@ select:focus-visible {
     display: none;
   }
   .model-status {
-    font-size: 10px;
+    font-size: 11px;
     padding: 4px 8px;
   }
   .main-content {
@@ -3896,10 +3935,10 @@ select:focus-visible {
     margin-left: auto;
   }
   .pack-status {
-    font-size: 10px;
+    font-size: 11px;
   }
   .workflow-steps > button {
-    font-size: 10px;
+    font-size: 11px;
     gap: 5px;
   }
   .workflow-steps {
@@ -3923,7 +3962,7 @@ select:focus-visible {
     font-size: 12px;
   }
   .sticker-card-bottom > span {
-    font-size: 9px;
+    font-size: 11px;
   }
   .gallery-view-controls {
     gap: 7px;
@@ -3936,7 +3975,7 @@ select:focus-visible {
     font-size: 12px;
   }
   .gallery-footnote {
-    font-size: 9px;
+    font-size: 11px;
   }
   .section-heading h2 {
     font-size: 17px;
@@ -3997,7 +4036,7 @@ select:focus-visible {
     font-size: 12px;
   }
   .modal-footer > span {
-    font-size: 10px;
+    font-size: 11px;
   }
   .form-row {
     gap: 12px;
@@ -4018,7 +4057,7 @@ select:focus-visible {
     font-size: 12px;
   }
   .material-card-info span {
-    font-size: 10px;
+    font-size: 11px;
   }
   .material-actions .button {
     font-size: 11px;
@@ -4079,7 +4118,7 @@ select:focus-visible {
     top: 15px;
   }
   .activity-stats span {
-    font-size: 10px;
+    font-size: 11px;
   }
   .activity-section {
     padding: 16px;
@@ -4092,7 +4131,7 @@ select:focus-visible {
   }
   .app-footer {
     padding: 10px 18px 22px;
-    font-size: 8px;
+    font-size: 11px;
   }
 }
 @media (max-width: 460px) {
@@ -4101,7 +4140,7 @@ select:focus-visible {
   }
   .workflow-steps > button {
     flex-direction: column;
-    font-size: 10px;
+    font-size: 11px;
     gap: 5px;
   }
   .workflow-steps {
@@ -4159,22 +4198,22 @@ select:focus-visible {
     font-size: 13px;
   }
   .sticker-card-bottom > span {
-    font-size: 10px;
+    font-size: 11px;
   }
   .sticker-card-bottom > .icon-button {
     width: 25px;
     height: 25px;
   }
   .sticker-number {
-    font-size: 10px;
+    font-size: 11px;
   }
   .gif-badge {
-    font-size: 9px;
+    font-size: 11px;
   }
   .gallery-footnote {
     flex-direction: column;
     gap: 7px;
-    font-size: 10px;
+    font-size: 11px;
   }
   .next-step-card,
   .export-nudge {
@@ -4208,7 +4247,7 @@ select:focus-visible {
     font-size: 16px;
   }
   .compose-controls > span {
-    font-size: 10px;
+    font-size: 11px;
   }
   .chat-header {
     padding: 16px;
@@ -4220,22 +4259,22 @@ select:focus-visible {
     font-size: 13px;
   }
   .message-note {
-    font-size: 10px;
+    font-size: 11px;
   }
   .proposal-card > strong {
     font-size: 13px;
   }
   .proposal-card > small {
-    font-size: 10px;
+    font-size: 11px;
   }
   .proposal-labels > span {
-    font-size: 10px;
+    font-size: 11px;
   }
   .proposal-card .button {
     font-size: 12px;
   }
   .chat-footer {
-    font-size: 9px;
+    font-size: 11px;
   }
   .send-button {
     height: 34px;
@@ -4270,7 +4309,7 @@ select:focus-visible {
   }
   .label-editor-row > input {
     min-height: 32px;
-    font-size: 14px;
+    font-size: 16px;
   }
   .plan-footer > .button-row {
     width: 100%;
@@ -4291,7 +4330,7 @@ select:focus-visible {
     min-width: 0;
   }
   .section-heading > .soft-tag {
-    font-size: 9px;
+    font-size: 11px;
     flex-shrink: 0;
   }
   .portrait-content {
@@ -4319,7 +4358,7 @@ select:focus-visible {
     font-size: 11px;
   }
   .section-heading > .button {
-    font-size: 10px;
+    font-size: 11px;
     min-height: 34px;
     padding: 6px 8px;
   }
@@ -4339,7 +4378,7 @@ select:focus-visible {
     font-size: 11px;
   }
   .material-card-info span {
-    font-size: 9px;
+    font-size: 11px;
   }
   .material-actions {
     padding: 5px 8px 10px;
@@ -4347,7 +4386,7 @@ select:focus-visible {
     flex-wrap: wrap;
   }
   .material-actions .button {
-    font-size: 10px;
+    font-size: 11px;
     padding: 4px 6px;
   }
   .library-grid {
@@ -4383,10 +4422,10 @@ select:focus-visible {
     font-size: 11px;
   }
   .job-record > summary small {
-    font-size: 9px;
+    font-size: 11px;
   }
   .job-status {
-    font-size: 9px;
+    font-size: 11px;
     padding: 3px 6px;
   }
   .modal-inner {
@@ -4399,7 +4438,7 @@ select:focus-visible {
     gap: 8px;
   }
   .modal-footer > span {
-    font-size: 9px;
+    font-size: 11px;
     max-width: 150px;
   }
   .modal-footer > .button {
@@ -4419,7 +4458,7 @@ select:focus-visible {
     font-size: 11px;
   }
   .detail-meta > .button {
-    font-size: 10px;
+    font-size: 11px;
     padding: 5px 7px;
   }
   .generation-summary {
@@ -4483,7 +4522,7 @@ select:focus-visible {
     gap: 9px;
   }
   .mode-switch small {
-    font-size: 10px;
+    font-size: 11px;
   }
   .mode-switch input {
     flex-shrink: 0;
@@ -4496,7 +4535,7 @@ select:focus-visible {
     font-size: 13px;
   }
   .app-footer {
-    font-size: 8px;
+    font-size: 11px;
     gap: 7px;
   }
   .app-footer > span:first-child {
@@ -4629,7 +4668,7 @@ select:focus-visible {
     font-size: 11px;
   }
   .sticker-card-bottom > span {
-    font-size: 9px;
+    font-size: 11px;
   }
   .gallery-heading > .button {
     font-size: 11px;
@@ -4640,7 +4679,7 @@ select:focus-visible {
     font-size: 13px;
   }
   .sticker-card-bottom > span {
-    font-size: 10px;
+    font-size: 11px;
   }
   .chat-compose > textarea {
     font-size: 16px;

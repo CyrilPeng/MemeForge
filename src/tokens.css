@@ -4,6 +4,10 @@
   --soft-surface: #f3f5f0;
   --text: #293f33;
   --muted: #66736b;
+  --text-subtle: #5c6b61;
+  --disabled-bg: #eef1ea;
+  --disabled-text: #5f6b63;
+  --disabled-border: #dfe5da;
   --primary: #197a60;
   --primary-hover: #12664e;
   --primary-light: #eaf4ed;

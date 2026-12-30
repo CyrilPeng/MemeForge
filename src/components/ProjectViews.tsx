@@ -128,7 +128,11 @@ export function PortraitPanel({
           ) : (
             <div className="empty-portrait">
               <ImagePlus aria-hidden="true" size={42} strokeWidth={1.3} />
-              <span>先填写角色设定或上传参考图</span>
+              <span>
+                {project.plan.character || project.references.length
+                  ? '角色描述或参考图已就绪，可以生成第一张定妆图'
+                  : '先填写角色设定或上传参考图'}
+              </span>
               <button
                 className="button primary"
                 disabled={busy}
@@ -1040,7 +1044,7 @@ export function ActivityView({
         {project.usage.length === 0 ? (
           <div className="empty-activity">
             <Zap aria-hidden="true" size={30} />
-            <p>尚未调用真实模型。开启真实模式后，用量会出现在这里。</p>
+            <p>连接模型并生成后，调用记录会出现在这里。</p>
             <button className="button secondary" onClick={onStudio}>
               返回工作台
             </button>
