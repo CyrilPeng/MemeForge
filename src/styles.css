@@ -4967,3 +4967,24 @@ textarea::placeholder {
     gap: 12px;
   }
 }
+
+/* 需求助手收起后的窄栏，以及窄屏步骤条：短标签、序号在上。 */
+@media (min-width: 950.5px) {
+  .studio-layout.chat-collapsed {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+.chat-rail {
+  position: sticky;
+  top: 20px;
+  justify-self: end;
+  display: grid;
+  place-items: center;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.chat-header > .icon-button {
+  margin-left: auto;
+}

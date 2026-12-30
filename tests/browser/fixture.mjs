@@ -233,11 +233,13 @@ export async function fixture({ browser, root }, name, defer) {
       const p = await open({ projectId: project.id, mobile })
       pages.push(p)
       await p.front()
+      // The assistant panel collapses when no planning model is connected, so the
+      // steps bar is the reliable sign that the work is on screen.
       await p.wait(
         '当前作品加载：' + project.plan.name,
         (name) =>
           document.querySelector('.workspace-title h1')?.textContent === name &&
-          !!document.querySelector('#chat-message'),
+          !!document.querySelector('.workflow-steps'),
         project.plan.name,
       )
       return p

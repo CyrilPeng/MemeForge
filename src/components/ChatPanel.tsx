@@ -6,6 +6,7 @@ import {
   ImagePlus,
   LoaderCircle,
   MessageCircle,
+  PanelRightClose,
   Sparkles,
 } from 'lucide-react'
 import type { Plan, Project, Settings } from '../types'
@@ -26,6 +27,7 @@ export default function ChatPanel({
   onSend,
   onApply,
   onUpload,
+  onCollapse,
 }: {
   input: string
   onInput: (text: string) => void
@@ -36,6 +38,7 @@ export default function ChatPanel({
   onSend: (message: string) => Promise<boolean>
   onApply: (plan: Plan) => Promise<void>
   onUpload: (files: FileList) => Promise<void>
+  onCollapse: () => void
 }) {
   const [applying, setApplying] = useState('')
   const [applyError, setApplyError] = useState('')
@@ -83,6 +86,9 @@ export default function ChatPanel({
           </span>
         </div>
         <span className="ai-label">AI</span>
+        <button className="icon-button" aria-label="收起需求助手" onClick={onCollapse}>
+          <PanelRightClose aria-hidden="true" size={17} />
+        </button>
       </header>
       <div
         className="chat-scroll"

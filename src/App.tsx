@@ -152,6 +152,7 @@ export default function App() {
   const [characters, setCharacters] = useState<'browse' | 'save' | null>(null)
   const [suite, setSuite] = useState<{ projectId: string; jobId?: string } | null>(null)
   const [showHelp, setShowHelp] = useState(false)
+  const [chatOpen, setChatOpen] = useState(true)
   const [mobileNav, setMobileNav] = useState(false)
   const menuTrigger = useRef<HTMLButtonElement>(null)
   const closeNavigation = useCallback(() => setMobileNav(false), [])
@@ -317,6 +318,12 @@ export default function App() {
   useEffect(() => {
     revisionRef.current = project?.revision ?? -1
   }, [project?.revision])
+
+  // The assistant panel only earns its width when a planning model can actually answer.
+  const chatUsable = Boolean(settings?.canPlan) && project?.plan.textMode !== 'text-only'
+  useEffect(() => {
+    setChatOpen(chatUsable)
+  }, [project?.id, chatUsable])
 
   // Every step change is remembered per work, so a reload resumes where the user left off.
   useEffect(() => {
@@ -1301,7 +1308,7 @@ export default function App() {
                   )}
                 </div>
               </div>
-              <div className="studio-layout">
+              <div className={`studio-layout ${chatOpen ? '' : 'chat-collapsed'}`}>
                 <div className="creative-canvas">
                   <nav className="workflow-steps" aria-label="表情包创作步骤">
                     {STEPS.map((item, index) => (
@@ -1816,20 +1823,40 @@ export default function App() {
                     </section>
                   )}
                 </div>
-                <ChatPanel
-                  key={project.id}
-                  input={chatDrafts[project.id]?.text ?? ''}
-                  onInput={(text) =>
-                    setChatDrafts((current) => ({ ...current, [project.id]: { text } }))
-                  }
-                  project={project}
-                  settings={settings}
-                  busy={busy}
-                  onConnect={() => setShowSettings(true)}
-                  onSend={sendMessage}
-                  onApply={applyPlan}
-                  onUpload={uploadReferences}
-                />
+                {chatOpen ? (
+                  <ChatPanel
+                    key={project.id}
+                    input={chatDrafts[project.id]?.text ?? ''}
+                    onInput={(text) =>
+                      setChatDrafts((current) => ({ ...current, [project.id]: { text } }))
+                    }
+                    project={project}
+                    settings={settings}
+                    busy={busy}
+                    onConnect={() => setShowSettings(true)}
+                    onSend={sendMessage}
+                    onApply={applyPlan}
+                    onUpload={uploadReferences}
+                    onCollapse={() => setChatOpen(false)}
+                  />
+                ) : (
+                  <aside className="chat-rail">
+                    <button
+                      className="icon-button"
+                      aria-label="展开需求助手"
+                      title={
+                        chatUsable
+                          ? '展开需求助手'
+                          : settings?.canPlan
+                            ? '纯文字作品用不到需求助手'
+                            : '尚未连接 LLM，需求助手暂不可用'
+                      }
+                      onClick={() => setChatOpen(true)}
+                    >
+                      <MessageCircle aria-hidden="true" size={18} />
+                    </button>
+                  </aside>
+                )}
               </div>
             </>
           )}
