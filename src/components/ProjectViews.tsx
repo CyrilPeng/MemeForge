@@ -417,6 +417,11 @@ export function MaterialsPanel({
       {textOnly && !materialReady && (
         <p className="field-note">先生成至少一张文字表情，就可以制作物料。</p>
       )}
+      {!textOnly && !materialReady && (
+        <p className="field-note">
+          先在「角色定妆」锁定角色版本，再生成静态表情，然后就能制作物料。
+        </p>
+      )}
       <div className="materials-grid">
         {specs.map((spec) => {
           const asset = project.materials[spec.id]
@@ -731,6 +736,15 @@ export function LibraryView({
           </div>
         </section>
       )}
+      {!showWelcome && filtered.length === 0 && (
+        <p className="field-note">
+          {query.trim()
+            ? `没有找到「${query.trim()}」。`
+            : showTrash
+              ? '回收站为空。'
+              : '这里还没有作品。'}
+        </p>
+      )}
       <div className="library-grid">
         {filtered.map((project) => (
           <article
@@ -838,7 +852,7 @@ export function LibraryView({
             )}
           </article>
         ))}
-        {!showTrash && !showWelcome && (
+        {!showTrash && !showWelcome && !(query.trim() && filtered.length === 0) && (
           <button className="project-card new-project-card" onClick={onCreate} disabled={busy}>
             <span>
               <Plus aria-hidden="true" size={29} />
@@ -847,15 +861,6 @@ export function LibraryView({
           </button>
         )}
       </div>
-      {!showWelcome && filtered.length === 0 && (
-        <p className="field-note">
-          {query.trim()
-            ? `没有找到「${query.trim()}」。`
-            : showTrash
-              ? '回收站为空。'
-              : '这里还没有作品。'}
-        </p>
-      )}
     </div>
   )
 }
