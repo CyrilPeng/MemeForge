@@ -620,16 +620,6 @@ select:focus-visible {
 .creative-canvas {
   min-width: 0;
 }
-.demo-art {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-.demo-art > svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
 .workflow-steps {
   display: flex;
   align-items: center;
@@ -1877,6 +1867,65 @@ textarea::placeholder {
   outline: 3px solid var(--primary);
   outline-offset: 2px;
 }
+.sidebar {
+  scrollbar-width: thin;
+  scrollbar-color: #dbe3d2 transparent;
+}
+.brand {
+  margin-bottom: 24px;
+}
+.sidebar-bottom {
+  padding-top: 23px;
+}
+.gallery-heading p {
+  font-size: 12px;
+}
+.gallery-filters > button {
+  font-size: 12px;
+}
+.sticker-card-bottom strong {
+  font-size: 12px;
+}
+.sticker-card-bottom > span {
+  font-size: 11px;
+}
+.chat-header h2 {
+  font-size: 14px;
+}
+.chat-welcome h3 {
+  font-size: 13px;
+}
+.chat-welcome p {
+  font-size: 12px;
+}
+.message-content > p {
+  font-size: 12px;
+}
+.idea-buttons > button {
+  font-size: 11px;
+}
+.chat-compose > textarea {
+  font-size: 13px;
+}
+.workflow-steps > button {
+  font-size: 11px;
+}
+.gallery-footnote {
+  font-size: 11px;
+}
+.workspace-heading > div > p {
+  font-size: 12px;
+}
+.gallery-heading > .button {
+  font-size: 12px;
+}
+.chat-header > div > span {
+  font-size: 11px;
+}
+.chat-footer {
+  font-size: 11px;
+}
+
 @media (max-width: 520px) {
   .wechat-keyword-fields,
   .export-caption-settings {
@@ -1965,17 +2014,6 @@ textarea::placeholder {
 }
 .error-text {
   color: var(--error);
-}
-.success-box {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  background: var(--primary-light);
-  color: var(--primary);
-  border-radius: 8px;
-  padding: 12px;
-  font-size: 12px;
-  margin-top: 12px;
 }
 .privacy-note {
   display: flex;
@@ -2430,37 +2468,6 @@ textarea::placeholder {
 }
 .export-warnings li {
   margin: 4px 0;
-}
-.loading-row {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--muted);
-  padding: 35px 0;
-}
-.create-art {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  padding: 12px 10px;
-  margin-bottom: 16px;
-}
-.create-art > .demo-art {
-  width: 115px;
-  height: 115px;
-  flex-shrink: 0;
-}
-.create-art h3 {
-  font-size: 17px;
-  font-weight: 600;
-}
-.create-art p {
-  font-size: 12px;
-  color: var(--muted);
-  line-height: 1.9;
-  margin-top: 8px;
 }
 .help-steps {
   display: grid;
@@ -4461,40 +4468,9 @@ textarea::placeholder {
     gap: 5px;
   }
   .estimate-box span {
-    font-size: 9px;
+    font-size: 11px;
   }
   .generation-targets > span {
-    font-size: 11px;
-  }
-  .export-hero {
-    padding: 14px;
-    gap: 9px;
-  }
-  .export-folder {
-    min-width: 43px;
-  }
-  .export-hero strong {
-    font-size: 12px;
-  }
-  .export-hero p {
-    font-size: 11px;
-  }
-  .export-file-list > div {
-    padding: 10px;
-    font-size: 11px;
-  }
-  .create-art {
-    gap: 11px;
-    padding: 7px;
-  }
-  .create-art > .demo-art {
-    width: 105px;
-    height: 105px;
-  }
-  .create-art h3 {
-    font-size: 15px;
-  }
-  .create-art p {
     font-size: 11px;
   }
   .mode-switch {
@@ -4582,67 +4558,9 @@ textarea::placeholder {
   }
 }
 
-.sidebar {
-  scrollbar-width: thin;
-  scrollbar-color: #dbe3d2 transparent;
-}
-.brand {
-  margin-bottom: 24px;
-}
-.sidebar-bottom {
-  padding-top: 23px;
-}
-.gallery-heading p {
-  font-size: 12px;
-}
-.gallery-filters > button {
-  font-size: 12px;
-}
-.sticker-card-bottom strong {
-  font-size: 12px;
-}
-.sticker-card-bottom > span {
-  font-size: 10px;
-}
-.chat-header h2 {
-  font-size: 14px;
-}
-.chat-welcome h3 {
-  font-size: 13px;
-}
-.chat-welcome p {
-  font-size: 12px;
-}
-.message-content > p {
-  font-size: 12px;
-}
-.idea-buttons > button {
-  font-size: 11px;
-}
-.chat-compose > textarea {
-  font-size: 13px;
-}
-.workflow-steps > button {
-  font-size: 11px;
-}
-.gallery-footnote {
-  font-size: 10px;
-}
-.workspace-heading > div > p {
-  font-size: 12px;
-}
-.gallery-heading > .button {
-  font-size: 12px;
-}
-.chat-header > div > span {
-  font-size: 10px;
-}
-.chat-footer {
-  font-size: 9px;
-}
 @media (max-width: 1100px) {
   .workflow-steps > button {
-    font-size: 10px;
+    font-size: 11px;
   }
   .sticker-card-bottom strong {
     font-size: 11px;
